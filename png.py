@@ -11,7 +11,7 @@ OUT_DIR = Path("charts_png")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 PRICE_SHEET = "Kapanış"
-EMA_SHEETS = ["EMA_8", "EMA_23", "EMA_50", "EMA_100"]
+EMA_SHEETS = ["EMA_23", "EMA_50", "EMA_100"]
 MAX_BARS = 500
 
 
@@ -46,11 +46,10 @@ def render_one(task: tuple[str, pd.DataFrame]) -> str:
 
     # Sol (0) = en eski tarih, Sağ (N-1) = en yeni tarih
     x = range(len(df))
-    ax.plot(x, df["EMA_100"], color="#D32F2F", linewidth=1.05, alpha=0.9)
-    ax.plot(x, df["EMA_50"], color="#2E7D32", linewidth=1.05, alpha=0.9)
-    ax.plot(x, df["EMA_23"], color="#7B1FA2", linewidth=0.9, alpha=0.85)
-    ax.plot(x, df["EMA_8"], color="#F57C00", linewidth=0.9, alpha=0.85)
-    ax.plot(x, df["Kapanış"], color="#111111", linewidth=1.35)
+    ax.plot(x, df["EMA_100"], color="#D32F2F", linewidth=0.75, alpha=0.85)
+    ax.plot(x, df["EMA_50"], color="#2E7D32", linewidth=0.75, alpha=0.85)
+    ax.plot(x, df["EMA_23"], color="#7B1FA2", linewidth=0.70, alpha=0.85)
+    ax.plot(x, df["Kapanış"], color="#000000", linewidth=1.25)
 
     ax.axis("off")
     ax.margins(x=0.01, y=0.06)
