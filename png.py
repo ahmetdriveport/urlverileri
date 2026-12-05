@@ -7,14 +7,23 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from PIL import Image
 
-FIYAT_FILE = Path("fiyat.xlsx")
-IND_FILE = Path("indicators.xlsx")
 OUT_DIR = Path("charts_png")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 PRICE_SHEET = "Kapanış"
 EMA_SHEETS = ["EMA_8", "EMA_23", "EMA_50", "EMA_100"]
 MAX_BARS = 500
+
+
+def resolve_input_file(filename: str) -> Path:
+    candidates = [
+        Path(filename),
+        Path("inputs") / filename,
+    ]
+    for p in candidates:
+        if p.exists():
+            return p
+    raise FileNotFoundError(f"'{filename}' bulunamadı. Kontrol edilen yollar: {candidates}")
 
 
 def clean_num(series: pd.Series) -> pd.Series:
@@ -58,12 +67,14 @@ def render_one(task: tuple[str, pd.DataFrame]) -> str:
 
 
 def build_tasks() -> list[tuple[str, pd.DataFrame]]:
-    df_close = pd.read_excel(FIYAT_FILE, sheet_name=PRICE_SHEET, index_col=0)
-    # Excel'deki satır sırası en yeniden eskiyeyse ilk MAX_BARS satırı alıp ters çevir -> sol eski, sağ yeni
+    fiyat_file = resolve_input_file("fiyat.xlsx")
+    ind_file = resolve_input_file("indicators.xlsx")
+
+    df_close = pd.read_excel(fiyat_file, sheet_name=PRICE_SHEET, index_col=0)
     df_close_ltr = df_close.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
 
     ema_dfs_ltr: dict[str, pd.DataFrame] = {}
-    with pd.ExcelFile(IND_FILE) as xls:
+    with pd.ExcelFile(ind_file) as xls:
         available_sheets = set(xls.sheet_names)
         for sheet in EMA_SHEETS:
             if sheet in available_sheets:
