@@ -24,21 +24,39 @@ jobs:
         run: |
           pip install -r requirements.txt
 
-      - name: Download latest fiyat-results artifact
-        uses: dawidd6/action-download-artifact@v3
+      - name: Find latest Main workflow run ID
+        id: latest_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN_ID=$(gh run list \
+            --workflow="Main" \
+            --status=completed \
+            --limit=1 \
+            --json databaseId \
+            --jq '.[0].databaseId // ""')
+          if [ -z "$RUN_ID" ]; then
+            echo "Tamamlanmış 'Main' workflow koşusu bulunamadı."
+            exit 1
+          fi
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "Kullanılacak Main run ID: $RUN_ID"
+
+      - name: Download fiyat-results artifact
+        uses: actions/download-artifact@v4
         with:
-          workflow: main.yml
           name: fiyat-results
           path: .
-          if_not_found: fail
+          run-id: ${{ steps.latest_run.outputs.run_id }}
+          github-token: ${{ github.token }}
 
-      - name: Download latest indicators-results artifact
-        uses: dawidd6/action-download-artifact@v3
+      - name: Download indicators-results artifact
+        uses: actions/download-artifact@v4
         with:
-          workflow: main.yml
           name: indicators-results
           path: .
-          if_not_found: fail
+          run-id: ${{ steps.latest_run.outputs.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Run png.py
         run: python png.py
