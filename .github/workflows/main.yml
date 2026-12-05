@@ -21,7 +21,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -r requirements.txt
-          
+
       - name: Run main_indis.py
         env:
           MAININDIS: ${{ secrets.MAININDIS }}
@@ -62,6 +62,9 @@ jobs:
       - name: Run indicate.py
         run: python indicate.py
 
+      - name: Run png.py
+        run: python png.py
+
       - name: Run main_profit.py
         run: python main_profit.py
 
@@ -78,6 +81,14 @@ jobs:
           name: indicators-results
           path: indicators.xlsx
           retention-days: 6
+
+      - name: Upload Charts PNG Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: charts-png-results
+          path: charts_png/*.png
+          retention-days: 6
+          if-no-files-found: ignore
 
       - name: Upload Profit Excel
         uses: actions/upload-artifact@v4
