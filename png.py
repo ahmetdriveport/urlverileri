@@ -31,6 +31,30 @@ def resolve_input_file(filename: str) -> Path:
     raise FileNotFoundError(f"'{filename}' bulunamadı. Kontrol edilen yollar: {candidates}")
 
 
+def load_hisse_listesi(csv_filename: str = "dates.csv") -> list[str]:
+    candidates = [
+        Path("data") / csv_filename,
+        Path(csv_filename),
+        Path("inputs") / csv_filename,
+    ]
+    csv_path = next((p for p in candidates if p.exists()), None)
+    if csv_path is None:
+        raise FileNotFoundError(f"'{csv_filename}' bulunamadı. Kontrol edilen yollar: {candidates}")
+
+    df_csv = pd.read_csv(csv_path, encoding="utf-8")
+    if df_csv.shape[1] < 2:
+        raise ValueError(f"'{csv_path}' içinde B sütunu bulunamadı.")
+
+    hisseler: list[str] = []
+    seen: set[str] = set()
+    for val in df_csv.iloc[:, 1].dropna().tolist():
+        sym = str(val).strip()
+        if sym and sym not in seen:
+            seen.add(sym)
+            hisseler.append(sym)
+    return hisseler
+
+
 def clean_num(series: pd.Series) -> pd.Series:
     if series.dtype == object:
         s = (
@@ -105,10 +129,12 @@ def render_macd(task: tuple[str, pd.DataFrame]) -> str:
 
 
 def build_tasks() -> tuple[list[tuple[str, pd.DataFrame]], list[tuple[str, pd.DataFrame]]]:
+    takip_hisseler = load_hisse_listesi("dates.csv")
     fiyat_file = resolve_input_file("fiyat.xlsx")
     ind_file = resolve_input_file("indicators.xlsx")
 
     df_close = pd.read_excel(fiyat_file, sheet_name=PRICE_SHEET, index_col=0)
+    df_close.columns = df_close.columns.astype(str).str.strip()
     df_close_ltr = df_close.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
 
     ema_dfs_ltr: dict[str, pd.DataFrame] = {}
@@ -120,40 +146,38 @@ def build_tasks() -> tuple[list[tuple[str, pd.DataFrame]], list[tuple[str, pd.Da
         for sheet in EMA_SHEETS:
             if sheet in available_sheets:
                 df_e = pd.read_excel(xls, sheet_name=sheet, index_col=0)
+                df_e.columns = df_e.columns.astype(str).str.strip()
                 ema_dfs_ltr[sheet] = df_e.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
 
         for sheet in MACD_SHEETS:
             if sheet in available_sheets:
                 df_m = pd.read_excel(xls, sheet_name=sheet, index_col=0)
+                df_m.columns = df_m.columns.astype(str).str.strip()
                 macd_dfs_ltr[sheet] = df_m.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
 
-    # Fiyat + EMA görevleri
-    ema_symbols = [
-        str(col).strip()
-        for col in df_close_ltr.columns
-        if all(sheet in ema_dfs_ltr and col in ema_dfs_ltr[sheet].columns for sheet in ema_dfs_ltr)
-    ]
-
+    # Fiyat + EMA görevleri (yalnızca dates.csv B sütunundaki hisseler)
     ema_tasks: list[tuple[str, pd.DataFrame]] = []
-    for sym in ema_symbols:
+    for sym in takip_hisseler:
+        if sym not in df_close_ltr.columns:
+            continue
+        if not all(sheet in ema_dfs_ltr and sym in ema_dfs_ltr[sheet].columns for sheet in EMA_SHEETS):
+            continue
+
         data = {"Kapanış": clean_num(df_close_ltr[sym])}
-        for sheet, df_e in ema_dfs_ltr.items():
-            data[sheet] = clean_num(df_e[sym])
+        for sheet in EMA_SHEETS:
+            data[sheet] = clean_num(ema_dfs_ltr[sheet][sym])
 
         df_sym = pd.DataFrame(data).dropna(how="all").reset_index(drop=True)
         if not df_sym.empty:
             ema_tasks.append((sym, df_sym))
 
-    # MACD + Sinyal + Histogram görevleri
+    # MACD + Sinyal + Histogram görevleri (yalnızca dates.csv B sütunundaki hisseler)
     macd_tasks: list[tuple[str, pd.DataFrame]] = []
     if all(s in macd_dfs_ltr for s in MACD_SHEETS):
-        macd_symbols = [
-            str(col).strip()
-            for col in macd_dfs_ltr["MACD"].columns
-            if col in macd_dfs_ltr["Sinyal"].columns and col in macd_dfs_ltr["Histogram"].columns
-        ]
+        for sym in takip_hisseler:
+            if not all(sym in macd_dfs_ltr[s].columns for s in MACD_SHEETS):
+                continue
 
-        for sym in macd_symbols:
             data = {
                 "MACD": clean_num(macd_dfs_ltr["MACD"][sym]),
                 "Sinyal": clean_num(macd_dfs_ltr["Sinyal"][sym]),
