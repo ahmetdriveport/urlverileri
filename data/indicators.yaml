@@ -14,10 +14,14 @@ indikatorler:
       SIGNAL: Sinyal
       HIST: Histogram
 
-  - kind: bbp_manual
+  - kind: bollinger
     params:
       length: 20
-    output: yuzdeb
+      mult: 2
+    output:
+      UPPER: BB_Ust
+      MIDDLE: BB_Orta
+      LOWER: BB_Alt
 
   - kind: ema
     params:
