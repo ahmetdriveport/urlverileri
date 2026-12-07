@@ -10,13 +10,16 @@ from PIL import Image
 BASE_OUT_DIR = Path("charts_450")
 FIYAT_EMA_OUT_DIR = BASE_OUT_DIR / "fiyat_ema_png"
 MACD_OUT_DIR = BASE_OUT_DIR / "macd_png"
+BOLLINGER_OUT_DIR = BASE_OUT_DIR / "bollinger_png"
 
 FIYAT_EMA_OUT_DIR.mkdir(parents=True, exist_ok=True)
 MACD_OUT_DIR.mkdir(parents=True, exist_ok=True)
+BOLLINGER_OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 PRICE_SHEET = "Kapanış"
 EMA_SHEETS = ["EMA_23", "EMA_50", "EMA_100"]
 MACD_SHEETS = ["MACD", "Sinyal", "Histogram"]
+BB_SHEETS = ["BB_Ust", "BB_Orta", "BB_Alt"]
 MAX_BARS = 450
 
 
@@ -128,7 +131,38 @@ def render_macd(task: tuple[str, pd.DataFrame]) -> str:
     return symbol
 
 
-def build_tasks() -> tuple[list[tuple[str, pd.DataFrame]], list[tuple[str, pd.DataFrame]]]:
+def render_bollinger(task: tuple[str, pd.DataFrame]) -> str:
+    symbol, df = task
+    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
+    fig.patch.set_facecolor("#FFFFFF")
+    ax.set_facecolor("#FFFFFF")
+
+    # Sol (0) = en eski tarih, Sağ (N-1) = en yeni tarih
+    x = range(len(df))
+    ax.plot(x, df["BB_Ust"], color="#1565C0", linewidth=0.75, alpha=0.85)
+    ax.plot(x, df["BB_Alt"], color="#1565C0", linewidth=0.75, alpha=0.85)
+    ax.plot(x, df["BB_Orta"], color="#D32F2F", linewidth=0.75, alpha=0.85)
+    ax.plot(x, df["Kapanış"], color="#000000", linewidth=1.25)
+
+    ax.axis("off")
+    ax.margins(x=0.01, y=0.06)
+    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
+
+    out_path = BOLLINGER_OUT_DIR / f"{symbol}.png"
+    fig.savefig(out_path, dpi=100)
+    plt.close(fig)
+
+    with Image.open(out_path) as im:
+        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
+
+    return symbol
+
+
+def build_tasks() -> tuple[
+    list[tuple[str, pd.DataFrame]],
+    list[tuple[str, pd.DataFrame]],
+    list[tuple[str, pd.DataFrame]],
+]:
     takip_hisseler = load_hisse_listesi("dates.csv")
     fiyat_file = resolve_input_file("fiyat.xlsx")
     ind_file = resolve_input_file("indicators.xlsx")
@@ -139,6 +173,7 @@ def build_tasks() -> tuple[list[tuple[str, pd.DataFrame]], list[tuple[str, pd.Da
 
     ema_dfs_ltr: dict[str, pd.DataFrame] = {}
     macd_dfs_ltr: dict[str, pd.DataFrame] = {}
+    bb_dfs_ltr: dict[str, pd.DataFrame] = {}
 
     with pd.ExcelFile(ind_file) as xls:
         available_sheets = set(xls.sheet_names)
@@ -154,6 +189,12 @@ def build_tasks() -> tuple[list[tuple[str, pd.DataFrame]], list[tuple[str, pd.Da
                 df_m = pd.read_excel(xls, sheet_name=sheet, index_col=0)
                 df_m.columns = df_m.columns.astype(str).str.strip()
                 macd_dfs_ltr[sheet] = df_m.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+
+        for sheet in BB_SHEETS:
+            if sheet in available_sheets:
+                df_b = pd.read_excel(xls, sheet_name=sheet, index_col=0)
+                df_b.columns = df_b.columns.astype(str).str.strip()
+                bb_dfs_ltr[sheet] = df_b.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
 
     # Fiyat + EMA görevleri (yalnızca dates.csv B sütunundaki hisseler)
     ema_tasks: list[tuple[str, pd.DataFrame]] = []
@@ -187,12 +228,33 @@ def build_tasks() -> tuple[list[tuple[str, pd.DataFrame]], list[tuple[str, pd.Da
             if not df_sym.empty:
                 macd_tasks.append((sym, df_sym))
 
-    return ema_tasks, macd_tasks
+    # Fiyat + Bollinger Bantları görevleri (yalnızca dates.csv B sütunundaki hisseler)
+    bb_tasks: list[tuple[str, pd.DataFrame]] = []
+    if all(s in bb_dfs_ltr for s in BB_SHEETS):
+        for sym in takip_hisseler:
+            if sym not in df_close_ltr.columns:
+                continue
+            if not all(sym in bb_dfs_ltr[s].columns for s in BB_SHEETS):
+                continue
+
+            data = {"Kapanış": clean_num(df_close_ltr[sym])}
+            for sheet in BB_SHEETS:
+                data[sheet] = clean_num(bb_dfs_ltr[sheet][sym])
+
+            df_sym = pd.DataFrame(data).dropna(how="all").reset_index(drop=True)
+            if not df_sym.empty:
+                bb_tasks.append((sym, df_sym))
+
+    return ema_tasks, macd_tasks, bb_tasks
 
 
 def main() -> None:
-    ema_tasks, macd_tasks = build_tasks()
-    print(f"Fiyat/EMA grafik sayısı: {len(ema_tasks)} | MACD grafik sayısı: {len(macd_tasks)}")
+    ema_tasks, macd_tasks, bb_tasks = build_tasks()
+    print(
+        f"Fiyat/EMA grafik sayısı: {len(ema_tasks)} | "
+        f"MACD grafik sayısı: {len(macd_tasks)} | "
+        f"Bollinger grafik sayısı: {len(bb_tasks)}"
+    )
 
     if ema_tasks:
         with ProcessPoolExecutor() as pool:
@@ -203,6 +265,11 @@ def main() -> None:
         with ProcessPoolExecutor() as pool:
             done_macd = list(pool.map(render_macd, macd_tasks))
         print(f"✅ {len(done_macd)} adet MACD PNG '{MACD_OUT_DIR}' klasörüne yazıldı.")
+
+    if bb_tasks:
+        with ProcessPoolExecutor() as pool:
+            done_bb = list(pool.map(render_bollinger, bb_tasks))
+        print(f"✅ {len(done_bb)} adet Bollinger PNG '{BOLLINGER_OUT_DIR}' klasörüne yazıldı.")
 
 
 if __name__ == "__main__":
