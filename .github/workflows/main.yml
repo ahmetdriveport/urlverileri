@@ -23,7 +23,8 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -r requirements.txt
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt matplotlib Pillow
 
       - name: Run main_indis.py
         env:
@@ -72,7 +73,7 @@ jobs:
         run: |
           rm -rf /tmp/charts-publish
           mkdir -p /tmp/charts-publish
-          cp -r charts_png/. /tmp/charts-publish/
+          cp -r charts_450/. /tmp/charts-publish/
 
           cd /tmp/charts-publish
           git init -q
@@ -105,7 +106,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: charts-png-results
-          path: charts_png/*.png
+          path: charts_450/**/*.png
           retention-days: 6
           if-no-files-found: ignore
 
