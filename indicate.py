@@ -44,11 +44,13 @@ def calculate_macd(series,fast=12,slow=26,signal=9):
     m=f-sl; sig=m.ewm(span=signal,adjust=False,min_periods=signal).mean()
     return pd.DataFrame({"MACD":m,"SIGNAL":sig,"HIST":m-sig})
 
-def calculate_bbp(series,length=20,mult=2):
+def calculate_bb(series,length=20,mult=2):
     s=pd.to_numeric(series,errors="coerce")
     ma=s.rolling(window=length,min_periods=length).mean()
     std=s.rolling(window=length,min_periods=length).std(ddof=0)
-    up,lo=ma+mult*std,ma-mult*std; return (s-lo)/(up-lo)
+    up=ma+mult*std
+    lo=ma-mult*std
+    return pd.DataFrame({"UPPER":up,"MIDDLE":ma,"LOWER":lo})
 
 def calculate_williamsr(h,l,c,length=14):
     h,l,c=pd.to_numeric(h,errors="coerce"),pd.to_numeric(l,errors="coerce"),pd.to_numeric(c,errors="coerce")
@@ -76,10 +78,21 @@ def hesapla_indikatorler(df,tanimlar):
                 c=calculate_macd(df["close"],fast=p.get("fast",12),slow=p.get("slow",26),signal=p.get("signal",9))
                 if isinstance(o,dict): 
                     for src,dst in o.items(): sonuc[dst]=c[src].apply(normalize)
-            elif k=="bbp_manual": sonuc[o]=calculate_bbp(df["close"],p.get("length",20)).apply(normalize)
+            elif k=="bollinger":
+                bb=calculate_bb(df["close"],length=p.get("length",20),mult=p.get("mult",2))
+                if isinstance(o,dict):
+                    for src,dst in o.items():
+                        if src in bb.columns: sonuc[dst]=bb[src].apply(normalize)
+                elif isinstance(o,str) and o:
+                    sonuc[o]=bb["MIDDLE"].apply(normalize)
             elif k=="williamsr": sonuc[o]=calculate_williamsr(df["high"],df["low"],df["close"],p.get("length",14)).apply(normalize)
             elif k=="diosc": sonuc[o]=calculate_diosc(df["high"],df["low"],df["close"],p.get("length",14)).apply(normalize)
-        except: sonuc[o]=pd.Series(index=df.index,dtype=float).apply(normalize)
+        except:
+            bos=pd.Series(index=df.index,dtype=float).apply(normalize)
+            if isinstance(o,dict):
+                for dst in o.values(): sonuc[dst]=bos
+            else:
+                sonuc[o]=bos
     return sonuc
 
 def yukle_ayarlar(path="data/indicators.yaml"):
