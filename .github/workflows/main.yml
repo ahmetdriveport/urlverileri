@@ -3,7 +3,7 @@ name: Main
 on:
   workflow_dispatch:
   schedule:
-    - cron: "30 14 * * 1-5"   # Hafta içi her gün 17:30 Türkiye saati (UTC+3)
+    - cron: "52 14 * * 1-5"   # Hafta içi her gün 17:30 Türkiye saati (UTC+3)
 
 permissions:
   contents: write
