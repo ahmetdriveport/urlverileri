@@ -1,66 +1,137 @@
-import requests, pandas as pd, json, os
-from bs4 import BeautifulSoup
-from collections import defaultdict
+import os
+import time
+import borsapy as bp
+import pandas as pd
 from tarih_ayar import secili_tarihleri_bul
 
+
 def temizle_sayi(s):
+    if s is None or pd.isna(s):
+        return None
+    if isinstance(s, (int, float)):
+        return float(s)
     s = str(s).strip()
-    if not s: return None
-    if "," in s and "." in s: s = s.replace(".", "").replace(",", ".")
-    elif "," in s: s = s.replace(",", ".")
-    elif "." in s and len(s.split(".")[-1]) > 2: s = s.replace(".", "")
-    try: return float(s)
-    except: return None
+    if not s:
+        return None
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".")
+    elif "," in s:
+        s = s.replace(",", ".")
+    elif "." in s and len(s.split(".")[-1]) > 2:
+        s = s.replace(".", "")
+    try:
+        return float(s)
+    except Exception:
+        return None
+
 
 def temizle_hacim(s):
-    s = str(s).strip()
-    if not s: return None
-    s = s.replace(".", "").replace(",", "")
-    try: return int(s)
-    except: return None
-
-BASE_URL = json.loads(os.environ["MAIN"])["DATA_SOURCE_URL"]
-
-def fiyat_hacim_tek_gun(g, a, y):
+    val = temizle_sayi(s)
+    if val is None or pd.isna(val):
+        return None
     try:
-        r = requests.get(f"{BASE_URL}?gun={g}&ay={a}&yil={y}&tip=Hisse", headers={'User-Agent': 'Mozilla/5.0'}, timeout=10)
-        r.raise_for_status()
-    except: return []
-    soup = BeautifulSoup(r.text, 'html.parser'); t = soup.find('table')
-    if not t: return []
-    ts = f"{g:02d}.{a:02d}.{y}"
-    return [{"Tarih": ts, "Hisse": c[0], "Kapanış": temizle_sayi(c[1]), "Yüksek": temizle_sayi(c[4]), "Düşük": temizle_sayi(c[5]), "Hacim(Lot)": temizle_hacim(c[7])}
-            for c in ([td.get_text(strip=True) for td in tr.find_all('td')] for tr in t.find_all('tr')[1:])
-            if len(c) >= 9 and temizle_sayi(c[1])]
+        return int(round(val))
+    except Exception:
+        return None
+
+
+def hisse_gecmis_cek(hisse, start_dt, end_dt, retries=3, delay=1.5):
+    for attempt in range(1, retries + 1):
+        try:
+            hist = bp.Ticker(hisse).history(start=start_dt, end=end_dt, interval="1d")
+            if hist is None or hist.empty:
+                hist = bp.Ticker(hisse).history(period="max", interval="1d")
+            if hist is None or hist.empty:
+                return []
+
+            df_h = hist.copy()
+            df_h.index = pd.to_datetime(df_h.index, errors="coerce")
+            df_h = df_h[df_h.index.notna()].copy()
+            if getattr(df_h.index, "tz", None) is not None:
+                df_h.index = df_h.index.tz_localize(None)
+
+            idx_norm = df_h.index.normalize()
+            df_h = df_h[
+                (idx_norm >= pd.Timestamp(start_dt).normalize())
+                & (idx_norm <= pd.Timestamp(end_dt).normalize())
+            ].copy()
+
+            cols = {str(c).lower(): c for c in df_h.columns}
+            c_close = cols.get("close")
+            c_high = cols.get("high")
+            c_low = cols.get("low")
+            c_vol = cols.get("volume")
+            if not c_close:
+                return []
+
+            rows = []
+            for dt_idx, r in df_h.iterrows():
+                kap = temizle_sayi(r[c_close])
+                if kap is None:
+                    continue
+                rows.append({
+                    "Tarih": dt_idx.normalize(),
+                    "Hisse": hisse,
+                    "Kapanış": kap,
+                    "Yüksek": temizle_sayi(r[c_high]) if c_high else kap,
+                    "Düşük": temizle_sayi(r[c_low]) if c_low else kap,
+                    "Hacim(Lot)": temizle_hacim(r[c_vol]) if c_vol else 0,
+                })
+            return rows
+        except Exception:
+            if attempt < retries:
+                time.sleep(delay * attempt)
+    return []
+
+
+def pivotla(df, kolon, takip, tarih_dt_sorted):
+    hisseler_sorted = sorted(set(takip))
+    tarih_asc = sorted(tarih_dt_sorted)
+    if df.empty:
+        return pd.DataFrame(index=tarih_asc, columns=hisseler_sorted).sort_index(ascending=False)
+
+    d = df.copy()
+    d["Tarih"] = pd.to_datetime(d["Tarih"], errors="coerce").dt.normalize()
+    d = d[d["Tarih"].isin(tarih_asc) & d["Hisse"].isin(hisseler_sorted)].dropna(
+        subset=["Tarih", "Hisse", kolon]
+    )
+    d[kolon] = d[kolon].apply(temizle_sayi)
+
+    p = d.pivot_table(index="Tarih", columns="Hisse", values=kolon, aggfunc="first")
+    p = p.reindex(index=tarih_asc, columns=hisseler_sorted).ffill()
+    return p.sort_index(ascending=False).sort_index(axis=1)
+
 
 try:
     df_csv = pd.read_csv("data/dates.csv", encoding="utf-8")
     secili = secili_tarihleri_bul(df_csv["Tarih"].dropna().tolist())
-    takip = df_csv.iloc[:, 1].dropna().unique().tolist()
-    tum = [v for t in secili for v in fiyat_hacim_tek_gun(*map(int, t.split(".")))]
-    vg = defaultdict(list); [vg[v["Tarih"]].append(v) for v in tum]
-    ilk = {}; [ilk.setdefault(v["Hisse"], pd.to_datetime(v["Tarih"], dayfirst=True)) for v in tum]
-    hisseler = sorted({v["Hisse"] for v in tum}); onceki = {}; final = []
-    for t in secili:
-        td = pd.to_datetime(t, dayfirst=True); gv = {v["Hisse"]: v for v in vg.get(t, [])}; sat = []
-        for h in hisseler:
-            if h in gv: sat.append(gv[h])
-            elif h in onceki and td >= ilk[h]: k = onceki[h].copy(); k["Tarih"] = t; sat.append(k)
-        onceki.update(gv); final.extend(sat)
-    df = pd.DataFrame(final)
+    takip = [str(x).strip() for x in df_csv.iloc[:, 1].dropna().unique().tolist() if str(x).strip()]
 
-    def pivotla(df, kolon, takip, tarih):
-        df["Tarih"] = pd.to_datetime(df["Tarih"], dayfirst=True, errors="coerce")
-        df = df[df["Tarih"].isin(pd.to_datetime(tarih, dayfirst=True))].dropna(subset=["Tarih", "Hisse", kolon])
-        df[kolon] = df[kolon].apply(temizle_sayi)
-        p = df.pivot_table(index="Tarih", columns="Hisse", values=kolon, aggfunc="first").ffill()
-        p = p[[h for h in p.columns if h in takip]]
-        return p.sort_index(ascending=False).sort_index(axis=1)
+    tarih_dt_sorted = sorted(
+        set(pd.to_datetime(secili, dayfirst=True, errors="coerce").dropna().normalize())
+    )
+    if not tarih_dt_sorted or not takip:
+        raise ValueError("dates.csv içinden geçerli tarih veya hisse listesi alınamadı.")
 
-    tablolar = {c: pivotla(df, c, takip, secili) for c in ["Kapanış", "Yüksek", "Düşük", "Hacim(Lot)"]}
+    start_dt = tarih_dt_sorted[0] - pd.Timedelta(days=5)
+    end_dt = tarih_dt_sorted[-1] + pd.Timedelta(days=1)
+
+    tum = []
+    for h in sorted(set(takip)):
+        tum.extend(hisse_gecmis_cek(h, start_dt, end_dt))
+
+    df = pd.DataFrame(tum)
+    tablolar = {
+        c: pivotla(df, c, takip, tarih_dt_sorted)
+        for c in ["Kapanış", "Yüksek", "Düşük", "Hacim(Lot)"]
+    }
+
     with pd.ExcelWriter("fiyat.xlsx", engine="openpyxl") as w:
         for c, p in tablolar.items():
-            p.index = p.index.strftime("%d.%m.%Y"); p.to_excel(w, sheet_name=c)
+            p_out = p.copy()
+            p_out.index = p_out.index.strftime("%d.%m.%Y")
+            p_out.to_excel(w, sheet_name=c)
+
     print("✅ fiyat.xlsx oluşturuldu")
-except Exception:
-    print("❌ fiyat.xlsx oluşturulamadı")
+except Exception as e:
+    print(f"❌ fiyat.xlsx oluşturulamadı: {e}")
