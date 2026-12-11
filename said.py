@@ -70,7 +70,7 @@ def hisse_gecmis_cek(hisse, start_dt, end_dt, retries=3, delay=1.5):
                 if kap is None:
                     continue
                 rows.append({
-                    "Tarih": dt_idx.strftime("%d.%m.%Y"),
+                    "Tarih": dt_idx.normalize(),
                     "Hisse": hisse,
                     "Kapanış": kap,
                     "Yüksek": temizle_sayi(r[c_high]) if c_high else kap,
@@ -84,43 +84,53 @@ def hisse_gecmis_cek(hisse, start_dt, end_dt, retries=3, delay=1.5):
     return []
 
 
-def pivotla(df, kolon, takip, tarih):
-    tarih_dt = pd.to_datetime(tarih, dayfirst=True, errors="coerce").dropna()
+def pivotla(df, kolon, takip, tarih_dt_sorted):
+    hisseler_sorted = sorted(set(takip))
+    tarih_asc = sorted(tarih_dt_sorted)
+    if df.empty:
+        return pd.DataFrame(index=tarih_asc, columns=hisseler_sorted).sort_index(ascending=False)
+
     d = df.copy()
-    d["Tarih"] = pd.to_datetime(d["Tarih"], dayfirst=True, errors="coerce")
-    d = d[d["Tarih"].isin(tarih_dt)].dropna(subset=["Tarih", "Hisse", kolon])
+    d["Tarih"] = pd.to_datetime(d["Tarih"], errors="coerce").dt.normalize()
+    d = d[d["Tarih"].isin(tarih_asc) & d["Hisse"].isin(hisseler_sorted)].dropna(
+        subset=["Tarih", "Hisse", kolon]
+    )
     d[kolon] = d[kolon].apply(temizle_sayi)
-    p = d.pivot_table(index="Tarih", columns="Hisse", values=kolon, aggfunc="first").ffill()
-    p = p[[h for h in p.columns if h in takip]]
+
+    p = d.pivot_table(index="Tarih", columns="Hisse", values=kolon, aggfunc="first")
+    p = p.reindex(index=tarih_asc, columns=hisseler_sorted).ffill()
     return p.sort_index(ascending=False).sort_index(axis=1)
 
 
 try:
     df_csv = pd.read_csv("data/dates.csv", encoding="utf-8")
     secili = secili_tarihleri_bul(df_csv["Tarih"].dropna().tolist())
-    takip = df_csv.iloc[:, 1].dropna().unique().tolist()
-    secili_dt = pd.to_datetime(secili, dayfirst=True, errors="coerce").dropna()
+    takip = [str(x).strip() for x in df_csv.iloc[:, 1].dropna().unique().tolist() if str(x).strip()]
+
+    tarih_dt_sorted = sorted(
+        set(pd.to_datetime(secili, dayfirst=True, errors="coerce").dropna().normalize())
+    )
+    if not tarih_dt_sorted or not takip:
+        raise ValueError("dates.csv içinden geçerli tarih veya hisse listesi alınamadı.")
+
+    start_dt = tarih_dt_sorted[0] - pd.Timedelta(days=5)
+    end_dt = tarih_dt_sorted[-1] + pd.Timedelta(days=1)
 
     tum = []
-    for h in takip:
-        tum.extend(
-            hisse_gecmis_cek(
-                h,
-                secili_dt.min() - pd.Timedelta(days=3),
-                secili_dt.max() + pd.Timedelta(days=1),
-            )
-        )
+    for h in sorted(set(takip)):
+        tum.extend(hisse_gecmis_cek(h, start_dt, end_dt))
 
     df = pd.DataFrame(tum)
     tablolar = {
-        c: pivotla(df, c, takip, secili)
+        c: pivotla(df, c, takip, tarih_dt_sorted)
         for c in ["Kapanış", "Yüksek", "Düşük", "Hacim(Lot)"]
     }
 
     with pd.ExcelWriter("fiyat_said.xlsx", engine="openpyxl") as w:
         for c, p in tablolar.items():
-            p.index = p.index.strftime("%d.%m.%Y")
-            p.to_excel(w, sheet_name=c)
+            p_out = p.copy()
+            p_out.index = p_out.index.strftime("%d.%m.%Y")
+            p_out.to_excel(w, sheet_name=c)
 
     print("✅ fiyat_said.xlsx oluşturuldu")
 except Exception as e:
