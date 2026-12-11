@@ -3,8 +3,7 @@ name: Main
 on:
   workflow_dispatch:
   schedule:
-    - cron: "52 14 * * 1-5"   # Hafta içi her gün 17:30 Türkiye saati (UTC+3)
-
+    - cron: "38 15 * * 1-5" 
 permissions:
   contents: write
 
@@ -20,11 +19,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt matplotlib Pillow
+          pip install -r requirements.txt borsapy matplotlib Pillow
 
       - name: Run main_indis.py
         env:
@@ -38,25 +38,31 @@ jobs:
         run: python main_indis_profit.py
 
       - name: Upload Main Indis Fiyat Excel
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: main-indis-fiyat-results
           path: main_indis_fiyat.xlsx
           retention-days: 6
+          if-no-files-found: ignore
 
       - name: Upload Indis Indicators Excel
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: indis-indicators-results
           path: indis_indicators.xlsx
           retention-days: 6
+          if-no-files-found: ignore
 
       - name: Upload Indis Profit Excel
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: main-indis-profit-results
           path: indis_profit.xlsx
           retention-days: 6
+          if-no-files-found: ignore
 
       - name: Run main.py
         env:
@@ -89,20 +95,25 @@ jobs:
         run: python main_profit.py
 
       - name: Upload Fiyat Excel
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: fiyat-results
           path: fiyat.xlsx
           retention-days: 6
+          if-no-files-found: ignore
 
       - name: Upload Indicators Excel
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: indicators-results
           path: indicators.xlsx
           retention-days: 6
+          if-no-files-found: ignore
 
       - name: Upload Charts PNG Artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: charts-png-results
@@ -111,11 +122,13 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload Profit Excel
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: profit-results
           path: profit.xlsx
           retention-days: 6
+          if-no-files-found: ignore
 
       - name: Trigger private repo workflow
         run: |
