@@ -35,12 +35,13 @@ def temizle_hacim(s):
         return None
 
 
-def hisse_gecmis_cek(hisse, start_dt, end_dt, retries=3, delay=1.5):
+def endeks_gecmis_cek(endeks, start_dt, end_dt, retries=3, delay=1.5):
     for attempt in range(1, retries + 1):
         try:
-            hist = bp.Ticker(hisse).history(start=start_dt, end=end_dt, interval="1d")
+            idx = bp.Index(endeks)
+            hist = idx.history(start=start_dt, end=end_dt, interval="1d")
             if hist is None or hist.empty:
-                hist = bp.Ticker(hisse).history(period="max", interval="1d")
+                hist = idx.history(period="max", interval="1d")
             if hist is None or hist.empty:
                 return []
 
@@ -71,16 +72,18 @@ def hisse_gecmis_cek(hisse, start_dt, end_dt, retries=3, delay=1.5):
                     continue
                 rows.append({
                     "Tarih": dt_idx.normalize(),
-                    "Hisse": hisse,
+                    "Hisse": endeks,
                     "Kapanış": kap,
                     "Yüksek": temizle_sayi(r[c_high]) if c_high else kap,
                     "Düşük": temizle_sayi(r[c_low]) if c_low else kap,
                     "Hacim(Lot)": temizle_hacim(r[c_vol]) if c_vol else 0,
                 })
             return rows
-        except Exception:
+        except Exception as e:
+            print(f"⚠️ {endeks} (deneme {attempt}) hata: {e}")
             if attempt < retries:
                 time.sleep(delay * attempt)
+    print(f"⚠️ {endeks}: veri alınamadı")
     return []
 
 
@@ -111,14 +114,14 @@ try:
         set(pd.to_datetime(secili, dayfirst=True, errors="coerce").dropna().normalize())
     )
     if not tarih_dt_sorted or not takip:
-        raise ValueError("dates.csv içinden geçerli tarih veya hisse listesi alınamadı.")
+        raise ValueError("dates.csv içinden geçerli tarih veya endeks listesi alınamadı.")
 
     start_dt = tarih_dt_sorted[0] - pd.Timedelta(days=5)
     end_dt = tarih_dt_sorted[-1] + pd.Timedelta(days=1)
 
     tum = []
     for h in sorted(set(takip)):
-        tum.extend(hisse_gecmis_cek(h, start_dt, end_dt))
+        tum.extend(endeks_gecmis_cek(h, start_dt, end_dt))
 
     df = pd.DataFrame(tum)
     tablolar = {
@@ -132,6 +135,6 @@ try:
             p_out.index = p_out.index.strftime("%d.%m.%Y")
             p_out.to_excel(w, sheet_name=c)
 
-    print("✅ fiyat.xlsx oluşturuldu")
+    print("✅ main_indis_fiyat.xlsx oluşturuldu")
 except Exception as e:
-    print(f"❌ fiyat.xlsx oluşturulamadı: {e}")
+    print(f"❌ main_indis_fiyat.xlsx oluşturulamadı: {e}")
