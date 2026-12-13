@@ -1,3 +1,4 @@
+import traceback
 import pandas as pd
 import numpy as np
 import yaml
@@ -185,8 +186,8 @@ def main():
                     if sa not in sayfa_df:
                         sayfa_df[sa] = {}
                     sayfa_df[sa][s] = al[s]
-            except Exception:
-                pass
+            except Exception as e_item:
+                print(f"⚠️ {s} atlandı: {e_item}")
         with pd.ExcelWriter("indicators.xlsx", engine="openpyxl", mode="w") as w:
             for sa, sd in sayfa_df.items():
                 df_out = pd.concat(sd.values(), axis=1)
@@ -198,8 +199,9 @@ def main():
                 ).strftime("%d.%m.%Y")
                 df_out.to_excel(w, sheet_name=sa)
         print("✅ indicators.xlsx oluşturuldu")
-    except Exception:
-        print("❌ indicators.xlsx oluşturulamadı")
+    except Exception as e:
+        print(f"❌ indicators.xlsx oluşturulamadı: {e}")
+        print(traceback.format_exc())
 
 
 if __name__ == "__main__":
