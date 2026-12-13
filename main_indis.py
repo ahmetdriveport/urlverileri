@@ -34,11 +34,11 @@ def temizle_hacim(s):
         return None
 
 
-def endeks_gecmis_cek(endeks, start_dt, end_dt, retries=3, delay=1.5):
+def endeks_gecmis_cek(endeks, start_dt, end_dt, period="2y", retries=3, delay=1.5):
     for attempt in range(1, retries + 1):
         try:
             idx = bp.Index(endeks)
-            hist = idx.history(start=start_dt, end=end_dt, interval="1d")
+            hist = idx.history(period=period, interval="1d")
             if hist is None or hist.empty:
                 print(f"⚠️ {endeks} (deneme {attempt}): boş veri")
                 if attempt < retries:
@@ -58,7 +58,7 @@ def endeks_gecmis_cek(endeks, start_dt, end_dt, retries=3, delay=1.5):
             ].copy()
 
             if df_h.empty:
-                print(f"⚠️ {endeks}: tarih aralığında satır yok")
+                print(f"⚠️ {endeks}: tarih aralığında kayıt yok")
                 return []
 
             cols = {str(c).lower(): c for c in df_h.columns}
@@ -122,13 +122,12 @@ try:
     if not tarih_dt_sorted or not takip:
         raise ValueError("dates.csv içinden geçerli tarih veya endeks listesi alınamadı.")
 
-    print(f"Endeks sayısı: {len(set(takip))} | Tarih aralığı: {tarih_dt_sorted[0].date()} -> {tarih_dt_sorted[-1].date()}")
     start_dt = tarih_dt_sorted[0] - pd.Timedelta(days=5)
     end_dt = tarih_dt_sorted[-1] + pd.Timedelta(days=1)
 
     tum = []
     for h in sorted(set(takip)):
-        tum.extend(endeks_gecmis_cek(h, start_dt, end_dt))
+        tum.extend(endeks_gecmis_cek(h, start_dt, end_dt, period="2y"))
 
     df = pd.DataFrame(tum)
     tablolar = {
