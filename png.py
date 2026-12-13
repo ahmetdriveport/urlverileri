@@ -313,3 +313,137 @@ def build_tasks() -> tuple[
 
         if DIOSC_SHEET in available_sheets:
             df_d = pd.read_excel(xls, sheet_name=DIOSC_SHEET, index_col=0)
+            df_d.columns = df_d.columns.astype(str).str.strip()
+            df_diosc_ltr = df_d.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+
+    # Fiyat + EMA görevleri
+    ema_tasks: list[tuple[str, pd.DataFrame]] = []
+    for sym in takip_hisseler:
+        if sym not in df_close_ltr.columns:
+            continue
+        if not all(sheet in ema_dfs_ltr and sym in ema_dfs_ltr[sheet].columns for sheet in EMA_SHEETS):
+            continue
+
+        data = {"Kapanış": clean_num(df_close_ltr[sym])}
+        for sheet in EMA_SHEETS:
+            data[sheet] = clean_num(ema_dfs_ltr[sheet][sym])
+
+        df_sym = pd.DataFrame(data).dropna(how="all").reset_index(drop=True)
+        if not df_sym.empty:
+            ema_tasks.append((sym, df_sym))
+
+    # MACD + Sinyal + Histogram görevleri
+    macd_tasks: list[tuple[str, pd.DataFrame]] = []
+    if all(s in macd_dfs_ltr for s in MACD_SHEETS):
+        for sym in takip_hisseler:
+            if not all(sym in macd_dfs_ltr[s].columns for s in MACD_SHEETS):
+                continue
+
+            data = {
+                "MACD": clean_num(macd_dfs_ltr["MACD"][sym]),
+                "Sinyal": clean_num(macd_dfs_ltr["Sinyal"][sym]),
+                "Histogram": clean_num(macd_dfs_ltr["Histogram"][sym]),
+            }
+            df_sym = pd.DataFrame(data).dropna(how="all").reset_index(drop=True)
+            if not df_sym.empty:
+                macd_tasks.append((sym, df_sym))
+
+    # Fiyat + Bollinger Bantları görevleri
+    bb_tasks: list[tuple[str, pd.DataFrame]] = []
+    if all(s in bb_dfs_ltr for s in BB_SHEETS):
+        for sym in takip_hisseler:
+            if sym not in df_close_ltr.columns:
+                continue
+            if not all(sym in bb_dfs_ltr[s].columns for s in BB_SHEETS):
+                continue
+
+            data = {"Kapanış": clean_num(df_close_ltr[sym])}
+            for sheet in BB_SHEETS:
+                data[sheet] = clean_num(bb_dfs_ltr[sheet][sym])
+
+            df_sym = pd.DataFrame(data).dropna(how="all").reset_index(drop=True)
+            if not df_sym.empty:
+                bb_tasks.append((sym, df_sym))
+
+    # RSI görevleri
+    rsi_tasks: list[tuple[str, pd.DataFrame]] = []
+    if df_rsi_ltr is not None:
+        for sym in takip_hisseler:
+            if sym not in df_rsi_ltr.columns:
+                continue
+            df_sym = pd.DataFrame({"RSI": clean_num(df_rsi_ltr[sym])}).dropna(how="all").reset_index(drop=True)
+            if not df_sym.empty:
+                rsi_tasks.append((sym, df_sym))
+
+    # DIOSC görevleri
+    diosc_tasks: list[tuple[str, pd.DataFrame]] = []
+    if df_diosc_ltr is not None:
+        for sym in takip_hisseler:
+            if sym not in df_diosc_ltr.columns:
+                continue
+            df_sym = pd.DataFrame({"DIOSC": clean_num(df_diosc_ltr[sym])}).dropna(how="all").reset_index(drop=True)
+            if not df_sym.empty:
+                diosc_tasks.append((sym, df_sym))
+
+    # Hacim20 + Hacim50 görevleri
+    hacim_tasks: list[tuple[str, pd.DataFrame]] = []
+    if all(s in hacim_dfs_ltr for s in HACIM_SHEETS):
+        for sym in takip_hisseler:
+            if not all(sym in hacim_dfs_ltr[s].columns for s in HACIM_SHEETS):
+                continue
+
+            data = {
+                "Hacim20": clean_num(hacim_dfs_ltr["Hacim20"][sym]),
+                "Hacim50": clean_num(hacim_dfs_ltr["Hacim50"][sym]),
+            }
+            df_sym = pd.DataFrame(data).dropna(how="all").reset_index(drop=True)
+            if not df_sym.empty:
+                hacim_tasks.append((sym, df_sym))
+
+    return ema_tasks, macd_tasks, bb_tasks, rsi_tasks, diosc_tasks, hacim_tasks
+
+
+def main() -> None:
+    ema_tasks, macd_tasks, bb_tasks, rsi_tasks, diosc_tasks, hacim_tasks = build_tasks()
+    print(
+        f"Fiyat/EMA: {len(ema_tasks)} | "
+        f"MACD: {len(macd_tasks)} | "
+        f"Bollinger: {len(bb_tasks)} | "
+        f"RSI: {len(rsi_tasks)} | "
+        f"DIOSC: {len(diosc_tasks)} | "
+        f"Hacim: {len(hacim_tasks)}"
+    )
+
+    if ema_tasks:
+        with ProcessPoolExecutor() as pool:
+            done_ema = list(pool.map(render_price_ema, ema_tasks))
+        print(f"✅ {len(done_ema)} adet Fiyat/EMA PNG '{FIYAT_EMA_OUT_DIR}' klasörüne yazıldı.")
+
+    if macd_tasks:
+        with ProcessPoolExecutor() as pool:
+            done_macd = list(pool.map(render_macd, macd_tasks))
+        print(f"✅ {len(done_macd)} adet MACD PNG '{MACD_OUT_DIR}' klasörüne yazıldı.")
+
+    if bb_tasks:
+        with ProcessPoolExecutor() as pool:
+            done_bb = list(pool.map(render_bollinger, bb_tasks))
+        print(f"✅ {len(done_bb)} adet Bollinger PNG '{BOLLINGER_OUT_DIR}' klasörüne yazıldı.")
+
+    if rsi_tasks:
+        with ProcessPoolExecutor() as pool:
+            done_rsi = list(pool.map(render_rsi, rsi_tasks))
+        print(f"✅ {len(done_rsi)} adet RSI PNG '{RSI_OUT_DIR}' klasörüne yazıldı.")
+
+    if diosc_tasks:
+        with ProcessPoolExecutor() as pool:
+            done_diosc = list(pool.map(render_diosc, diosc_tasks))
+        print(f"✅ {len(done_diosc)} adet DIOSC PNG '{DIOSC_OUT_DIR}' klasörüne yazıldı.")
+
+    if hacim_tasks:
+        with ProcessPoolExecutor() as pool:
+            done_hacim = list(pool.map(render_hacim, hacim_tasks))
+        print(f"✅ {len(done_hacim)} adet Hacim PNG '{HACIM_OUT_DIR}' klasörüne yazıldı.")
+
+
+if __name__ == "__main__":
+    main()
