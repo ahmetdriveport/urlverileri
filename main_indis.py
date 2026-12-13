@@ -34,87 +34,116 @@ def temizle_hacim(s):
         return None
 
 
-def endeks_gecmis_cek(endeks, start_dt, end_dt, period="2y", retries=3, delay=1.5):
-    for attempt in range(1, retries + 1):
-        try:
-            idx = bp.Index(endeks)
-            hist = idx.history(period=period, interval="1d")
-            if hist is None or hist.empty:
-                print(f"⚠️ {endeks} (deneme {attempt}): boş veri")
+def ham_endeks_verisi_cek(endeksler, period="2y", retries=3, delay=1.5, sleep_sec=0.2):
+    """1. Adım: Masaüstündeki 2y yapısıyla tüm endekslerin ham verisini toplar."""
+    tum_satirlar = []
+    toplam = len(endeksler)
+
+    for i, sym in enumerate(endeksler, start=1):
+        alindi = False
+        for attempt in range(1, retries + 1):
+            try:
+                hist = bp.Index(sym).history(period=period, interval="1d")
+                if hist is None or hist.empty:
+                    if attempt < retries:
+                        time.sleep(delay * attempt)
+                    continue
+
+                df_h = hist.copy()
+                df_h.index = pd.to_datetime(df_h.index, errors="coerce")
+                df_h = df_h[df_h.index.notna()].copy()
+                if getattr(df_h.index, "tz", None) is not None:
+                    df_h.index = df_h.index.tz_convert("Europe/Istanbul").tz_localize(None)
+
+                cols = {str(c).lower(): c for c in df_h.columns}
+                c_close = cols.get("close")
+                c_high = cols.get("high")
+                c_low = cols.get("low")
+                c_vol = cols.get("volume")
+                if not c_close:
+                    break
+
+                satir_sayisi = 0
+                for dt_idx, r in df_h.iterrows():
+                    kap = temizle_sayi(r[c_close])
+                    if kap is None:
+                        continue
+                    tum_satirlar.append({
+                        "Tarih": dt_idx.normalize(),
+                        "Hisse": sym,
+                        "Kapanış": kap,
+                        "Yüksek": temizle_sayi(r[c_high]) if c_high else kap,
+                        "Düşük": temizle_sayi(r[c_low]) if c_low else kap,
+                        "Hacim(Lot)": temizle_hacim(r[c_vol]) if c_vol else 0,
+                    })
+                    satir_sayisi += 1
+
+                print(f"[{i:2d}/{toplam}] [OK]   {sym:6s} -> {satir_sayisi:4d} ham satır")
+                alindi = True
+                break
+            except Exception as e:
                 if attempt < retries:
                     time.sleep(delay * attempt)
-                continue
+                else:
+                    print(f"[{i:2d}/{toplam}] [HATA] {sym:6s} -> {type(e).__name__}: {e}")
 
-            df_h = hist.copy()
-            df_h.index = pd.to_datetime(df_h.index, errors="coerce")
-            df_h = df_h[df_h.index.notna()].copy()
-            if getattr(df_h.index, "tz", None) is not None:
-                df_h.index = df_h.index.tz_convert("Europe/Istanbul").tz_localize(None)
+        if not alindi:
+            print(f"[{i:2d}/{toplam}] [BOS]  {sym:6s} -> veri alınamadı")
 
-            idx_norm = df_h.index.normalize()
-            df_h = df_h[
-                (idx_norm >= pd.Timestamp(start_dt).normalize())
-                & (idx_norm <= pd.Timestamp(end_dt).normalize())
-            ].copy()
+        if sleep_sec > 0:
+            time.sleep(sleep_sec)
 
-            if df_h.empty:
-                print(f"⚠️ {endeks}: tarih aralığında kayıt yok")
-                return []
-
-            cols = {str(c).lower(): c for c in df_h.columns}
-            c_close = cols.get("close")
-            c_high = cols.get("high")
-            c_low = cols.get("low")
-            c_vol = cols.get("volume")
-            if not c_close:
-                print(f"⚠️ {endeks}: Close sütunu yok")
-                return []
-
-            rows = []
-            for dt_idx, r in df_h.iterrows():
-                kap = temizle_sayi(r[c_close])
-                if kap is None:
-                    continue
-                rows.append({
-                    "Tarih": dt_idx.normalize(),
-                    "Hisse": endeks,
-                    "Kapanış": kap,
-                    "Yüksek": temizle_sayi(r[c_high]) if c_high else kap,
-                    "Düşük": temizle_sayi(r[c_low]) if c_low else kap,
-                    "Hacim(Lot)": temizle_hacim(r[c_vol]) if c_vol else 0,
-                })
-            print(f"✅ {endeks}: {len(rows)} satır")
-            return rows
-        except Exception as e:
-            print(f"⚠️ {endeks} (deneme {attempt}) hata: {e}")
-            if attempt < retries:
-                time.sleep(delay * attempt)
-    print(f"⚠️ {endeks}: veri alınamadı")
-    return []
+    return pd.DataFrame(tum_satirlar)
 
 
-def pivotla(df, kolon, takip, tarih_dt_sorted):
+def veriyi_temizle_ve_hizala(df_ham, kolon, takip, tarih_dt_sorted):
+    """2. Adım: Ham veriyi temizler ve dates.csv 1. sütun tarihlerine hizalar."""
     hisseler_sorted = sorted(set(takip))
     tarih_asc = sorted(tarih_dt_sorted)
-    if df.empty:
+
+    if df_ham is None or df_ham.empty:
         return pd.DataFrame(index=tarih_asc, columns=hisseler_sorted).sort_index(ascending=False)
 
-    d = df.copy()
+    d = df_ham.copy()
     d["Tarih"] = pd.to_datetime(d["Tarih"], errors="coerce").dt.normalize()
-    d = d[d["Tarih"].isin(tarih_asc) & d["Hisse"].isin(hisseler_sorted)].dropna(
-        subset=["Tarih", "Hisse", kolon]
-    )
+    d["Hisse"] = d["Hisse"].astype(str).str.strip().str.upper()
     d[kolon] = d[kolon].apply(temizle_sayi)
 
+    d = d[d["Hisse"].isin(hisseler_sorted)].dropna(subset=["Tarih", "Hisse", kolon])
+    d = d.sort_values("Tarih").drop_duplicates(subset=["Tarih", "Hisse"], keep="last")
+
+    # dates.csv tarih omurgasına oturtmak için çekilen serinin son gününe kadar kapsayıcı aralık
+    min_tarih = min(tarih_asc[0], d["Tarih"].min()) if not d.empty else tarih_asc[0]
+    max_tarih = max(tarih_asc[-1], d["Tarih"].max()) if not d.empty else tarih_asc[-1]
+    tam_gunler = pd.date_range(start=min_tarih, end=max_tarih, freq="D")
+
     p = d.pivot_table(index="Tarih", columns="Hisse", values=kolon, aggfunc="first")
-    p = p.reindex(index=tarih_asc, columns=hisseler_sorted).ffill()
+    p = p.reindex(index=tam_gunler, columns=hisseler_sorted).ffill()
+    p = p.reindex(index=tarih_asc)
+
     return p.sort_index(ascending=False).sort_index(axis=1)
+
+
+def excele_yaz(tablolar, dosya_adi="main_indis_fiyat.xlsx"):
+    """3. Adım: Hizalanmış tabloları Excel dosyasına yazar."""
+    with pd.ExcelWriter(dosya_adi, engine="openpyxl") as w:
+        for sayfa_adi, tablo in tablolar.items():
+            p_out = tablo.copy()
+            p_out.index = pd.to_datetime(p_out.index).strftime("%d.%m.%Y")
+            p_out.to_excel(w, sheet_name=sayfa_adi)
 
 
 try:
     df_csv = pd.read_csv("data/dates.csv", encoding="utf-8")
-    secili = secili_tarihleri_bul(df_csv["Tarih"].dropna().tolist())
-    takip = [str(x).strip() for x in df_csv.iloc[:, 2].dropna().unique().tolist() if str(x).strip()]
+
+    # 1. sütundaki tarih omurgası ve 3. sütundaki endeks listesi
+    ilk_sutun_tarihleri = df_csv.iloc[:, 0].dropna().tolist()
+    secili = secili_tarihleri_bul(ilk_sutun_tarihleri)
+    takip = sorted({
+        str(x).strip().upper()
+        for x in df_csv.iloc[:, 2].dropna().tolist()
+        if str(x).strip()
+    })
 
     tarih_dt_sorted = sorted(
         set(pd.to_datetime(secili, dayfirst=True, errors="coerce").dropna().normalize())
@@ -122,25 +151,17 @@ try:
     if not tarih_dt_sorted or not takip:
         raise ValueError("dates.csv içinden geçerli tarih veya endeks listesi alınamadı.")
 
-    start_dt = tarih_dt_sorted[0] - pd.Timedelta(days=5)
-    end_dt = tarih_dt_sorted[-1] + pd.Timedelta(days=1)
+    # 1) Tüm ham veriyi 2y yapısıyla çek
+    df_ham = ham_endeks_verisi_cek(takip, period="2y")
 
-    tum = []
-    for h in sorted(set(takip)):
-        tum.extend(endeks_gecmis_cek(h, start_dt, end_dt, period="2y"))
-
-    df = pd.DataFrame(tum)
+    # 2) Veriyi temizle ve dates.csv 1. sütun tarihlerine hizala
     tablolar = {
-        c: pivotla(df, c, takip, tarih_dt_sorted)
-        for c in ["Kapanış", "Yüksek", "Düşük", "Hacim(Lot)"]
+        kolon: veriyi_temizle_ve_hizala(df_ham, kolon, takip, tarih_dt_sorted)
+        for kolon in ["Kapanış", "Yüksek", "Düşük", "Hacim(Lot)"]
     }
 
-    with pd.ExcelWriter("main_indis_fiyat.xlsx", engine="openpyxl") as w:
-        for c, p in tablolar.items():
-            p_out = p.copy()
-            p_out.index = p_out.index.strftime("%d.%m.%Y")
-            p_out.to_excel(w, sheet_name=c)
-
+    # 3) Excel'e yaz
+    excele_yaz(tablolar, "main_indis_fiyat.xlsx")
     print("✅ main_indis_fiyat.xlsx oluşturuldu")
 except Exception as e:
     print(f"❌ main_indis_fiyat.xlsx oluşturulamadı: {e}")
