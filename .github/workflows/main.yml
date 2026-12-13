@@ -30,13 +30,22 @@ jobs:
       - name: Run main_indis.py
         env:
           MAININDIS: ${{ secrets.MAININDIS }}
-        run: python main_indis.py
+        run: |
+          python main_indis.py
+          echo "--- main_indis.py sonrasi ---"
+          ls -lh main_indis_fiyat.xlsx 2>/dev/null || echo "main_indis_fiyat.xlsx yok"
 
       - name: Run indicate_indis.py
-        run: python indicate_indis.py
+        run: |
+          python indicate_indis.py
+          echo "--- indicate_indis.py sonrasi ---"
+          ls -lh indis_indicators.xlsx 2>/dev/null || echo "indis_indicators.xlsx yok"
 
       - name: Run main_indis_profit.py
-        run: python main_indis_profit.py
+        run: |
+          python main_indis_profit.py
+          echo "--- main_indis_profit.py sonrasi ---"
+          ls -lh indis_profit.xlsx 2>/dev/null || echo "indis_profit.xlsx yok"
 
       - name: Upload Main Indis Fiyat Excel
         if: always()
@@ -68,32 +77,60 @@ jobs:
       - name: Run main.py
         env:
           MAIN: ${{ secrets.MAIN }}
-        run: python main.py
+        run: |
+          python main.py
+          echo "--- main.py sonrasi fiyat.xlsx kontrol ---"
+          ls -lh fiyat.xlsx || echo "❌ fiyat.xlsx bulunamadi"
+          python -c "import pandas as pd; xl=pd.ExcelFile('fiyat.xlsx'); print('fiyat.xlsx sayfalari:', xl.sheet_names)" || true
 
       - name: Run indicate.py
-        run: python indicate.py
+        run: |
+          python indicate.py
+          echo "--- indicate.py sonrasi indicators.xlsx kontrol ---"
+          ls -lh indicators.xlsx || echo "❌ indicators.xlsx bulunamadi"
+          python -c "import pandas as pd; xl=pd.ExcelFile('indicators.xlsx'); print('indicators.xlsx sayfalari:', xl.sheet_names); print('Hacim20 kolon sayisi:', len(pd.read_excel(xl,'Hacim20',nrows=2).columns) if 'Hacim20' in xl.sheet_names else 'YOK'); print('Hacim50 kolon sayisi:', len(pd.read_excel(xl,'Hacim50',nrows=2).columns) if 'Hacim50' in xl.sheet_names else 'YOK')" || true
 
       - name: Run png.py
-        run: python png.py
+        run: |
+          python png.py
+          echo "--- png.py sonrasi charts_450 PNG sayimlari ---"
+          ls -la charts_450 || echo "❌ charts_450 bulunamadi"
+          for d in charts_450/*/; do
+            [ -d "$d" ] && echo "$d -> $(find "$d" -type f -name '*.png' | wc -l) PNG"
+          done
+          echo "Toplam PNG: $(find charts_450 -type f -name '*.png' 2>/dev/null | wc -l)"
 
       - name: Push PNG charts to charts branch
         run: |
           rm -rf /tmp/charts-publish
           mkdir -p /tmp/charts-publish
           cp -r charts_450/. /tmp/charts-publish/
+          echo "--- /tmp/charts-publish icerigi ---"
+          find /tmp/charts-publish -maxdepth 2 -type d
+
+          png_count=$(find /tmp/charts-publish -type f -name "*.png" | wc -l)
+          echo "Kopyalanan toplam PNG: ${png_count}"
+          if [ "$png_count" -eq 0 ]; then
+            echo "❌ /tmp/charts-publish icinde hic PNG bulunamadi. png.py veya girdi dosyalarini kontrol et."
+            exit 1
+          fi
 
           cd /tmp/charts-publish
           git init -q
           git checkout -b charts
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add .
+          git add -A
+          git status --short
           git commit -m "Update PNG charts"
           git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
           git push -f origin charts
 
       - name: Run main_profit.py
-        run: python main_profit.py
+        run: |
+          python main_profit.py
+          echo "--- main_profit.py sonrasi ---"
+          ls -lh profit.xlsx 2>/dev/null || echo "profit.xlsx yok"
 
       - name: Upload Fiyat Excel
         if: always()
