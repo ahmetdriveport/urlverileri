@@ -1,4 +1,3 @@
-import os
 import time
 import borsapy as bp
 import pandas as pd
@@ -41,15 +40,16 @@ def endeks_gecmis_cek(endeks, start_dt, end_dt, retries=3, delay=1.5):
             idx = bp.Index(endeks)
             hist = idx.history(start=start_dt, end=end_dt, interval="1d")
             if hist is None or hist.empty:
-                hist = idx.history(period="max", interval="1d")
-            if hist is None or hist.empty:
-                return []
+                print(f"⚠️ {endeks} (deneme {attempt}): boş veri")
+                if attempt < retries:
+                    time.sleep(delay * attempt)
+                continue
 
             df_h = hist.copy()
             df_h.index = pd.to_datetime(df_h.index, errors="coerce")
             df_h = df_h[df_h.index.notna()].copy()
             if getattr(df_h.index, "tz", None) is not None:
-                df_h.index = df_h.index.tz_localize(None)
+                df_h.index = df_h.index.tz_convert("Europe/Istanbul").tz_localize(None)
 
             idx_norm = df_h.index.normalize()
             df_h = df_h[
@@ -57,12 +57,17 @@ def endeks_gecmis_cek(endeks, start_dt, end_dt, retries=3, delay=1.5):
                 & (idx_norm <= pd.Timestamp(end_dt).normalize())
             ].copy()
 
+            if df_h.empty:
+                print(f"⚠️ {endeks}: tarih aralığında satır yok")
+                return []
+
             cols = {str(c).lower(): c for c in df_h.columns}
             c_close = cols.get("close")
             c_high = cols.get("high")
             c_low = cols.get("low")
             c_vol = cols.get("volume")
             if not c_close:
+                print(f"⚠️ {endeks}: Close sütunu yok")
                 return []
 
             rows = []
@@ -78,6 +83,7 @@ def endeks_gecmis_cek(endeks, start_dt, end_dt, retries=3, delay=1.5):
                     "Düşük": temizle_sayi(r[c_low]) if c_low else kap,
                     "Hacim(Lot)": temizle_hacim(r[c_vol]) if c_vol else 0,
                 })
+            print(f"✅ {endeks}: {len(rows)} satır")
             return rows
         except Exception as e:
             print(f"⚠️ {endeks} (deneme {attempt}) hata: {e}")
@@ -116,6 +122,7 @@ try:
     if not tarih_dt_sorted or not takip:
         raise ValueError("dates.csv içinden geçerli tarih veya endeks listesi alınamadı.")
 
+    print(f"Endeks sayısı: {len(set(takip))} | Tarih aralığı: {tarih_dt_sorted[0].date()} -> {tarih_dt_sorted[-1].date()}")
     start_dt = tarih_dt_sorted[0] - pd.Timedelta(days=5)
     end_dt = tarih_dt_sorted[-1] + pd.Timedelta(days=1)
 
