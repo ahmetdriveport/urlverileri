@@ -3,7 +3,8 @@ name: Main
 on:
   workflow_dispatch:
   schedule:
-    - cron: "38 15 * * 1-5" 
+    - cron: "38 15 * * 1-5"
+
 permissions:
   contents: write
 
@@ -29,7 +30,9 @@ jobs:
       - name: Run main_indis.py
         env:
           MAININDIS: ${{ secrets.MAININDIS }}
-        run: python main_indis.py
+        run: |
+          python -c "import borsapy as bp; idx = bp.Index('XGIDA'); df = idx.history(period='2y', interval='1d'); print('borsapy:', getattr(bp, '__version__', '?'), '| type:', type(df), '| empty:', getattr(df, 'empty', None), '| len:', len(df) if df is not None else None)"
+          python main_indis.py
 
       - name: Run indicate_indis.py
         run: python indicate_indis.py
