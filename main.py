@@ -105,7 +105,7 @@ def pivotla(df, kolon, takip, tarih_dt_sorted):
 try:
     df_csv = pd.read_csv("data/dates.csv", encoding="utf-8")
     secili = secili_tarihleri_bul(df_csv["Tarih"].dropna().tolist())
-    takip = [str(x).strip() for x in df_csv.iloc[:, 1].dropna().unique().tolist() if str(x).strip()]
+    takip = [str(x).strip() for x in df_csv.iloc[:, 2].dropna().unique().tolist() if str(x).strip()]
 
     tarih_dt_sorted = sorted(
         set(pd.to_datetime(secili, dayfirst=True, errors="coerce").dropna().normalize())
