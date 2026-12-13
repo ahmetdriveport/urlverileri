@@ -5,6 +5,8 @@ import yaml
 
 
 def clean_numeric_series(s):
+    if s is None:
+        return pd.Series(dtype=float)
     s = (
         s.astype(str)
         .str.replace(r"[^\d,.-]", "", regex=True)
@@ -105,6 +107,11 @@ def calculate_diosc(h, l, c, length=14):
     return p - m
 
 
+def calculate_sma(series, length):
+    s = pd.to_numeric(series, errors="coerce")
+    return s.rolling(window=length, min_periods=length).mean()
+
+
 def hesapla_indikatorler(df, tanimlar):
     sonuc = {}
     for t in tanimlar:
@@ -142,6 +149,8 @@ def hesapla_indikatorler(df, tanimlar):
                 sonuc[o] = calculate_diosc(
                     df["high"], df["low"], df["close"], p.get("length", 14)
                 ).apply(normalize)
+            elif k == "hacim_sma":
+                sonuc[o] = calculate_sma(df["volume"], p.get("length", 20)).apply(normalize)
         except Exception:
             bos = pd.Series(index=df.index, dtype=float).apply(normalize)
             if isinstance(o, dict):
@@ -154,7 +163,24 @@ def hesapla_indikatorler(df, tanimlar):
 
 def yukle_ayarlar(path="data/indicators.yaml"):
     with open(path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)["indikatorler"]
+        tanimlar = yaml.safe_load(f)["indikatorler"]
+    mevcut = {
+        (t.get("kind"), tuple(sorted((t.get("params") or {}).items())), str(t.get("output")))
+        for t in tanimlar
+    }
+    varsayilan_hacim = [
+        {"kind": "hacim_sma", "params": {"length": 20}, "output": "Hacim20"},
+        {"kind": "hacim_sma", "params": {"length": 50}, "output": "Hacim50"},
+    ]
+    for item in varsayilan_hacim:
+        key = (
+            item["kind"],
+            tuple(sorted(item["params"].items())),
+            item["output"],
+        )
+        if key not in mevcut:
+            tanimlar.append(item)
+    return tanimlar
 
 
 def main():
@@ -163,9 +189,16 @@ def main():
         dfc = pd.read_excel(xls, "Kapanış", index_col=0)
         dfh = pd.read_excel(xls, "Yüksek", index_col=0)
         dfl = pd.read_excel(xls, "Düşük", index_col=0)
+        dfv = (
+            pd.read_excel(xls, "Hacim(Lot)", index_col=0)
+            if "Hacim(Lot)" in xls.sheet_names
+            else pd.DataFrame(index=dfc.index)
+        )
         dfc.index = pd.to_datetime(dfc.index, dayfirst=True, errors="raise")
         dfh.index = pd.to_datetime(dfh.index, dayfirst=True, errors="raise")
         dfl.index = pd.to_datetime(dfl.index, dayfirst=True, errors="raise")
+        if not dfv.empty:
+            dfv.index = pd.to_datetime(dfv.index, dayfirst=True, errors="raise")
         master = dfc.index.sort_values(ascending=True)
         semboller = pd.read_csv("data/dates.csv", encoding="utf-8").iloc[:, 1].dropna().unique().tolist()
         ayarlar = yukle_ayarlar()
@@ -177,6 +210,7 @@ def main():
                         "close": clean_numeric_series(dfc.get(s)),
                         "high": clean_numeric_series(dfh.get(s)),
                         "low": clean_numeric_series(dfl.get(s)),
+                        "volume": clean_numeric_series(dfv.get(s) if not dfv.empty else None),
                     },
                     index=master,
                 ).sort_index(ascending=True)
