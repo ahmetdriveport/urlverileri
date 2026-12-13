@@ -69,6 +69,9 @@ try:
     secili = secili_tarihleri_bul(df_csv["Tarih"].dropna().tolist())
     takip = df_csv.iloc[:, 2].dropna().unique().tolist()
 
+    tarih_index = pd.DatetimeIndex(pd.to_datetime(secili, dayfirst=True)).unique()
+    takip_kolonlar = sorted(set(takip))
+
     tum = [v for t in secili for v in kapanis_tek_gun(*map(int, t.split(".")))]
 
     vg = defaultdict(list)
@@ -99,17 +102,25 @@ try:
 
     df = pd.DataFrame(final)
 
-    def pivotla(df, kolon, takip, tarih):
-        df["Tarih"] = pd.to_datetime(df["Tarih"], dayfirst=True, errors="coerce")
-        df = df[df["Tarih"].isin(pd.to_datetime(tarih, dayfirst=True))].dropna(
-            subset=["Tarih", "Endeks", kolon]
-        )
-        df[kolon] = df[kolon].apply(temizle_sayi)
-        p = df.pivot_table(index="Tarih", columns="Endeks", values=kolon, aggfunc="first").ffill()
-        return p[[e for e in p.columns if e in takip]].sort_index(ascending=False).sort_index(axis=1)
+    def pivotla(df, kolon):
+        if df.empty:
+            return pd.DataFrame(
+                index=tarih_index,
+                columns=takip_kolonlar,
+                dtype=float,
+            ).sort_index(ascending=False).sort_index(axis=1)
+
+        d = df.copy()
+        d["Tarih"] = pd.to_datetime(d["Tarih"], dayfirst=True, errors="coerce")
+        d = d[d["Tarih"].isin(tarih_index)].dropna(subset=["Tarih", "Endeks", kolon])
+        d[kolon] = d[kolon].apply(temizle_sayi)
+
+        p = d.pivot_table(index="Tarih", columns="Endeks", values=kolon, aggfunc="first")
+        p = p.reindex(index=tarih_index, columns=takip_kolonlar).ffill()
+        return p.sort_index(ascending=False).sort_index(axis=1)
 
     tablolar = {
-        kolon: pivotla(df.copy(), kolon, takip, secili)
+        kolon: pivotla(df, kolon)
         for kolon in ["Kapanış", "Yüksek", "Düşük"]
     }
 
