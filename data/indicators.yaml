@@ -25,11 +25,6 @@ indikatorler:
 
   - kind: ema
     params:
-      length: 8
-    output: EMA_8
-
-  - kind: ema
-    params:
       length: 23
     output: EMA_23
 
@@ -42,11 +37,6 @@ indikatorler:
     params:
       length: 100
     output: EMA_100
-
-  - kind: williamsr
-    params:
-      length: 14
-    output: williams
 
   - kind: diosc
     params:
