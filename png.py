@@ -11,15 +11,21 @@ BASE_OUT_DIR = Path("charts_450")
 FIYAT_EMA_OUT_DIR = BASE_OUT_DIR / "fiyat_ema_png"
 MACD_OUT_DIR = BASE_OUT_DIR / "macd_png"
 BOLLINGER_OUT_DIR = BASE_OUT_DIR / "bollinger_png"
+RSI_OUT_DIR = BASE_OUT_DIR / "rsi_png"
+DIOSC_OUT_DIR = BASE_OUT_DIR / "diosc_png"
 
 FIYAT_EMA_OUT_DIR.mkdir(parents=True, exist_ok=True)
 MACD_OUT_DIR.mkdir(parents=True, exist_ok=True)
 BOLLINGER_OUT_DIR.mkdir(parents=True, exist_ok=True)
+RSI_OUT_DIR.mkdir(parents=True, exist_ok=True)
+DIOSC_OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 PRICE_SHEET = "Kapanış"
 EMA_SHEETS = ["EMA_23", "EMA_50", "EMA_100"]
 MACD_SHEETS = ["MACD", "Sinyal", "Histogram"]
 BB_SHEETS = ["BB_Ust", "BB_Orta", "BB_Alt"]
+RSI_SHEET = "RSI"
+DIOSC_SHEET = "DIOSC"
 MAX_BARS = 450
 
 
@@ -158,7 +164,73 @@ def render_bollinger(task: tuple[str, pd.DataFrame]) -> str:
     return symbol
 
 
+def render_rsi(task: tuple[str, pd.DataFrame]) -> str:
+    symbol, df = task
+    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
+    fig.patch.set_facecolor("#FFFFFF")
+    ax.set_facecolor("#FFFFFF")
+
+    # 30-50 arası açık pembe, 50-70 arası açık yeşil arka plan bantları
+    ax.axhspan(30, 50, facecolor="#FCE4EC", alpha=0.95, zorder=1)
+    ax.axhspan(50, 70, facecolor="#E8F5E9", alpha=0.95, zorder=1)
+
+    # 30, 50, 70 yatay referans çizgileri
+    ax.axhline(30, color="#E57373", linewidth=0.5, linestyle="--", alpha=0.7, zorder=2)
+    ax.axhline(50, color="#9E9E9E", linewidth=0.55, alpha=0.75, zorder=2)
+    ax.axhline(70, color="#81C784", linewidth=0.5, linestyle="--", alpha=0.7, zorder=2)
+
+    # Mor RSI çizgisi
+    x = range(len(df))
+    ax.plot(x, df["RSI"], color="#7B1FA2", linewidth=1.15, zorder=3)
+
+    ax.set_ylim(0, 100)
+    ax.axis("off")
+    ax.margins(x=0.01, y=0)
+    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
+
+    out_path = RSI_OUT_DIR / f"{symbol}.png"
+    fig.savefig(out_path, dpi=100)
+    plt.close(fig)
+
+    with Image.open(out_path) as im:
+        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
+
+    return symbol
+
+
+def render_diosc(task: tuple[str, pd.DataFrame]) -> str:
+    symbol, df = task
+    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
+    fig.patch.set_facecolor("#FFFFFF")
+    ax.set_facecolor("#FFFFFF")
+
+    x = range(len(df))
+    vals = df["DIOSC"].fillna(0)
+    bar_colors = ["#2E7D32" if v >= 0 else "#D32F2F" for v in vals]
+
+    # Sıfırdan büyükler yeşil, küçükler kırmızı bar
+    ax.bar(x, vals, color=bar_colors, width=0.8, alpha=0.85, zorder=1)
+
+    # Sıfır referans çizgisi
+    ax.axhline(0, color="#757575", linewidth=0.75, alpha=0.9, zorder=2)
+
+    ax.axis("off")
+    ax.margins(x=0.01, y=0.08)
+    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
+
+    out_path = DIOSC_OUT_DIR / f"{symbol}.png"
+    fig.savefig(out_path, dpi=100)
+    plt.close(fig)
+
+    with Image.open(out_path) as im:
+        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
+
+    return symbol
+
+
 def build_tasks() -> tuple[
+    list[tuple[str, pd.DataFrame]],
+    list[tuple[str, pd.DataFrame]],
     list[tuple[str, pd.DataFrame]],
     list[tuple[str, pd.DataFrame]],
     list[tuple[str, pd.DataFrame]],
@@ -174,6 +246,8 @@ def build_tasks() -> tuple[
     ema_dfs_ltr: dict[str, pd.DataFrame] = {}
     macd_dfs_ltr: dict[str, pd.DataFrame] = {}
     bb_dfs_ltr: dict[str, pd.DataFrame] = {}
+    df_rsi_ltr: pd.DataFrame | None = None
+    df_diosc_ltr: pd.DataFrame | None = None
 
     with pd.ExcelFile(ind_file) as xls:
         available_sheets = set(xls.sheet_names)
@@ -196,7 +270,17 @@ def build_tasks() -> tuple[
                 df_b.columns = df_b.columns.astype(str).str.strip()
                 bb_dfs_ltr[sheet] = df_b.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
 
-    # Fiyat + EMA görevleri (yalnızca dates.csv B sütunundaki hisseler)
+        if RSI_SHEET in available_sheets:
+            df_r = pd.read_excel(xls, sheet_name=RSI_SHEET, index_col=0)
+            df_r.columns = df_r.columns.astype(str).str.strip()
+            df_rsi_ltr = df_r.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+
+        if DIOSC_SHEET in available_sheets:
+            df_d = pd.read_excel(xls, sheet_name=DIOSC_SHEET, index_col=0)
+            df_d.columns = df_d.columns.astype(str).str.strip()
+            df_diosc_ltr = df_d.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+
+    # Fiyat + EMA görevleri
     ema_tasks: list[tuple[str, pd.DataFrame]] = []
     for sym in takip_hisseler:
         if sym not in df_close_ltr.columns:
@@ -212,7 +296,7 @@ def build_tasks() -> tuple[
         if not df_sym.empty:
             ema_tasks.append((sym, df_sym))
 
-    # MACD + Sinyal + Histogram görevleri (yalnızca dates.csv B sütunundaki hisseler)
+    # MACD + Sinyal + Histogram görevleri
     macd_tasks: list[tuple[str, pd.DataFrame]] = []
     if all(s in macd_dfs_ltr for s in MACD_SHEETS):
         for sym in takip_hisseler:
@@ -228,7 +312,7 @@ def build_tasks() -> tuple[
             if not df_sym.empty:
                 macd_tasks.append((sym, df_sym))
 
-    # Fiyat + Bollinger Bantları görevleri (yalnızca dates.csv B sütunundaki hisseler)
+    # Fiyat + Bollinger Bantları görevleri
     bb_tasks: list[tuple[str, pd.DataFrame]] = []
     if all(s in bb_dfs_ltr for s in BB_SHEETS):
         for sym in takip_hisseler:
@@ -245,15 +329,37 @@ def build_tasks() -> tuple[
             if not df_sym.empty:
                 bb_tasks.append((sym, df_sym))
 
-    return ema_tasks, macd_tasks, bb_tasks
+    # RSI görevleri
+    rsi_tasks: list[tuple[str, pd.DataFrame]] = []
+    if df_rsi_ltr is not None:
+        for sym in takip_hisseler:
+            if sym not in df_rsi_ltr.columns:
+                continue
+            df_sym = pd.DataFrame({"RSI": clean_num(df_rsi_ltr[sym])}).dropna(how="all").reset_index(drop=True)
+            if not df_sym.empty:
+                rsi_tasks.append((sym, df_sym))
+
+    # DIOSC görevleri
+    diosc_tasks: list[tuple[str, pd.DataFrame]] = []
+    if df_diosc_ltr is not None:
+        for sym in takip_hisseler:
+            if sym not in df_diosc_ltr.columns:
+                continue
+            df_sym = pd.DataFrame({"DIOSC": clean_num(df_diosc_ltr[sym])}).dropna(how="all").reset_index(drop=True)
+            if not df_sym.empty:
+                diosc_tasks.append((sym, df_sym))
+
+    return ema_tasks, macd_tasks, bb_tasks, rsi_tasks, diosc_tasks
 
 
 def main() -> None:
-    ema_tasks, macd_tasks, bb_tasks = build_tasks()
+    ema_tasks, macd_tasks, bb_tasks, rsi_tasks, diosc_tasks = build_tasks()
     print(
-        f"Fiyat/EMA grafik sayısı: {len(ema_tasks)} | "
-        f"MACD grafik sayısı: {len(macd_tasks)} | "
-        f"Bollinger grafik sayısı: {len(bb_tasks)}"
+        f"Fiyat/EMA: {len(ema_tasks)} | "
+        f"MACD: {len(macd_tasks)} | "
+        f"Bollinger: {len(bb_tasks)} | "
+        f"RSI: {len(rsi_tasks)} | "
+        f"DIOSC: {len(diosc_tasks)}"
     )
 
     if ema_tasks:
@@ -270,6 +376,16 @@ def main() -> None:
         with ProcessPoolExecutor() as pool:
             done_bb = list(pool.map(render_bollinger, bb_tasks))
         print(f"✅ {len(done_bb)} adet Bollinger PNG '{BOLLINGER_OUT_DIR}' klasörüne yazıldı.")
+
+    if rsi_tasks:
+        with ProcessPoolExecutor() as pool:
+            done_rsi = list(pool.map(render_rsi, rsi_tasks))
+        print(f"✅ {len(done_rsi)} adet RSI PNG '{RSI_OUT_DIR}' klasörüne yazıldı.")
+
+    if diosc_tasks:
+        with ProcessPoolExecutor() as pool:
+            done_diosc = list(pool.map(render_diosc, diosc_tasks))
+        print(f"✅ {len(done_diosc)} adet DIOSC PNG '{DIOSC_OUT_DIR}' klasörüne yazıldı.")
 
 
 if __name__ == "__main__":
