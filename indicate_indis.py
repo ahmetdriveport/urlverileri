@@ -1,7 +1,6 @@
-import time
-import borsapy as bp
 import pandas as pd
-from tarih_ayar import secili_tarihleri_bul
+import numpy as np
+import yaml
 
 
 def temizle_sayi(s):
@@ -24,121 +23,212 @@ def temizle_sayi(s):
         return None
 
 
-def temizle_hacim(s):
-    val = temizle_sayi(s)
-    if val is None or pd.isna(val):
+def clean_numeric_series(s):
+    if s is None:
+        return pd.Series(dtype=float)
+    return s.apply(temizle_sayi)
+
+
+def align_to_master(df, master_dates, tarih_kolon="Tarih"):
+    if tarih_kolon in df.columns:
+        df[tarih_kolon] = pd.to_datetime(df[tarih_kolon], dayfirst=True, errors="coerce")
+        df = df.dropna(subset=[tarih_kolon]).set_index(tarih_kolon)
+    master_sorted = pd.to_datetime(
+        master_dates, dayfirst=True, errors="coerce"
+    ).sort_values(ascending=True)
+    df.index = pd.to_datetime(df.index, dayfirst=True, errors="coerce")
+    df = df.reindex(master_sorted)
+    for col in df.columns:
+        ser = df[col]
+        first_valid = ser.first_valid_index()
+        if first_valid is not None:
+            ser.loc[ser.index < first_valid] = pd.NA
+            df[col] = ser
+    return df
+
+
+def normalize(x):
+    if pd.isna(x):
         return None
     try:
-        return int(round(val))
+        return round(float(x), 2)
     except Exception:
         return None
 
 
-def hisse_gecmis_cek(hisse, start_dt, end_dt, retries=3, delay=1.5):
-    for attempt in range(1, retries + 1):
+def ema_with_sma_start(series, length):
+    s = pd.to_numeric(series, errors="coerce")
+    if s.notna().sum() < length:
+        return pd.Series(index=s.index, dtype=float)
+    ema = pd.Series(index=s.index, dtype=float)
+    valid = s.dropna()
+    sma_start = valid.iloc[:length].mean()
+    ema.loc[valid.index[length - 1]] = sma_start
+    alpha = 2 / (length + 1)
+    prev = sma_start
+    for idx in valid.index[length:]:
+        prev = alpha * valid.loc[idx] + (1 - alpha) * prev
+        ema.loc[idx] = prev
+    return ema
+
+
+def calculate_rsi(series, period=14):
+    s = pd.to_numeric(series, errors="coerce")
+    d = s.diff()
+    g = d.clip(lower=0)
+    l = -d.clip(upper=0)
+    ag = g.ewm(alpha=1 / period, adjust=False, min_periods=period).mean()
+    al = l.ewm(alpha=1 / period, adjust=False, min_periods=period).mean()
+    rs = ag / al
+    return 100 - (100 / (1 + rs))
+
+
+def calculate_macd(series, fast=12, slow=26, signal=9):
+    s = pd.to_numeric(series, errors="coerce")
+    f = ema_with_sma_start(s, fast)
+    sl = ema_with_sma_start(s, slow)
+    m = f - sl
+    sig = m.ewm(span=signal, adjust=False, min_periods=signal).mean()
+    return pd.DataFrame({"MACD": m, "SIGNAL": sig, "HIST": m - sig})
+
+
+def calculate_bb(series, length=20, mult=2):
+    s = pd.to_numeric(series, errors="coerce")
+    ma = s.rolling(window=length, min_periods=length).mean()
+    std = s.rolling(window=length, min_periods=length).std(ddof=0)
+    up = ma + mult * std
+    lo = ma - mult * std
+    return pd.DataFrame({"UPPER": up, "MIDDLE": ma, "LOWER": lo})
+
+
+def rma(series, length):
+    return series.ewm(alpha=1 / length, adjust=False, min_periods=length).mean()
+
+
+def calculate_diosc(h, l, c, length=14):
+    h = pd.to_numeric(h, errors="coerce")
+    l = pd.to_numeric(l, errors="coerce")
+    c = pd.to_numeric(c, errors="coerce")
+    up = h.diff()
+    down = -l.diff()
+    plus = np.where((up > down) & (up > 0), up, 0.0)
+    minus = np.where((down > up) & (down > 0), down, 0.0)
+    tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
+    trr = rma(tr, length)
+    p = 100 * rma(pd.Series(plus, index=h.index), length) / trr
+    m = 100 * rma(pd.Series(minus, index=h.index), length) / trr
+    return p - m
+
+
+def hesapla_indikatorler(df, tanimlar):
+    sonuc = {}
+    for t in tanimlar:
+        k = t["kind"]
+        p = t.get("params", {}) or {}
+        o = t["output"]
         try:
-            hist = bp.Ticker(hisse).history(start=start_dt, end=end_dt, interval="1d")
-            if hist is None or hist.empty:
-                hist = bp.Ticker(hisse).history(period="max", interval="1d")
-            if hist is None or hist.empty:
-                return []
-
-            df_h = hist.copy()
-            df_h.index = pd.to_datetime(df_h.index, errors="coerce")
-            df_h = df_h[df_h.index.notna()].copy()
-            if getattr(df_h.index, "tz", None) is not None:
-                df_h.index = df_h.index.tz_localize(None)
-
-            idx_norm = df_h.index.normalize()
-            df_h = df_h[
-                (idx_norm >= pd.Timestamp(start_dt).normalize())
-                & (idx_norm <= pd.Timestamp(end_dt).normalize())
-            ].copy()
-
-            cols = {str(c).lower(): c for c in df_h.columns}
-            c_close = cols.get("close")
-            c_high = cols.get("high")
-            c_low = cols.get("low")
-            c_vol = cols.get("volume")
-            if not c_close:
-                return []
-
-            rows = []
-            for dt_idx, r in df_h.iterrows():
-                kap = temizle_sayi(r[c_close])
-                if kap is None:
-                    continue
-                rows.append({
-                    "Tarih": dt_idx.normalize(),
-                    "Hisse": hisse,
-                    "Kapanış": kap,
-                    "Yüksek": temizle_sayi(r[c_high]) if c_high else kap,
-                    "Düşük": temizle_sayi(r[c_low]) if c_low else kap,
-                    "Hacim(Lot)": temizle_hacim(r[c_vol]) if c_vol else 0,
-                })
-            return rows
+            if k == "ema":
+                sonuc[o] = ema_with_sma_start(df["close"], p.get("length", 20)).apply(normalize)
+            elif k == "rsi":
+                sonuc[o] = calculate_rsi(df["close"], p.get("length", 14)).apply(normalize)
+            elif k == "macd":
+                c = calculate_macd(
+                    df["close"],
+                    fast=p.get("fast", 12),
+                    slow=p.get("slow", 26),
+                    signal=p.get("signal", 9),
+                )
+                if isinstance(o, dict):
+                    for src, dst in o.items():
+                        sonuc[dst] = c[src].apply(normalize)
+            elif k == "bollinger":
+                bb = calculate_bb(
+                    df["close"],
+                    length=p.get("length", 20),
+                    mult=p.get("mult", 2),
+                )
+                if isinstance(o, dict):
+                    for src, dst in o.items():
+                        if src in bb.columns:
+                            sonuc[dst] = bb[src].apply(normalize)
+                elif isinstance(o, str) and o:
+                    sonuc[o] = bb["MIDDLE"].apply(normalize)
+            elif k == "diosc":
+                sonuc[o] = calculate_diosc(
+                    df["high"], df["low"], df["close"], p.get("length", 14)
+                ).apply(normalize)
         except Exception:
-            if attempt < retries:
-                time.sleep(delay * attempt)
-    return []
+            bos = pd.Series(index=df.index, dtype=float).apply(normalize)
+            if isinstance(o, dict):
+                for dst in o.values():
+                    sonuc[dst] = bos
+            else:
+                sonuc[o] = bos
+    return sonuc
 
 
-def pivotla(df, kolon, takip, tarih_dt_sorted):
-    hisseler_sorted = sorted(set(takip))
-    tarih_asc = sorted(tarih_dt_sorted)
-    if df.empty:
-        return pd.DataFrame(index=tarih_asc, columns=hisseler_sorted).sort_index(ascending=False)
-
-    d = df.copy()
-    d["Tarih"] = pd.to_datetime(d["Tarih"], errors="coerce").dt.normalize()
-    d = d[d["Tarih"].isin(tarih_asc) & d["Hisse"].isin(hisseler_sorted)].dropna(
-        subset=["Tarih", "Hisse", kolon]
-    )
-    d[kolon] = d[kolon].apply(temizle_sayi)
-
-    p = d.pivot_table(index="Tarih", columns="Hisse", values=kolon, aggfunc="first")
-    p = p.reindex(index=tarih_asc, columns=hisseler_sorted).ffill()
-    return p.sort_index(ascending=False).sort_index(axis=1)
+def yukle_ayarlar(path="data/indicators.yaml"):
+    with open(path, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f)["indikatorler"]
 
 
 def main():
     try:
         df_csv = pd.read_csv("data/dates.csv", encoding="utf-8")
-        secili = secili_tarihleri_bul(df_csv["Tarih"].dropna().tolist())
         takip = [
             str(x).strip()
             for x in df_csv.iloc[:, 2].dropna().unique().tolist()
             if str(x).strip()
         ]
+        if not takip:
+            raise ValueError("dates.csv içinden geçerli endeks listesi alınamadı.")
 
-        tarih_dt_sorted = sorted(
-            set(pd.to_datetime(secili, dayfirst=True, errors="coerce").dropna().normalize())
-        )
-        if not tarih_dt_sorted or not takip:
-            raise ValueError("dates.csv içinden geçerli tarih veya endeks listesi alınamadı.")
+        xls = pd.ExcelFile("main_indis_fiyat.xlsx")
+        dfc = pd.read_excel(xls, "Kapanış", index_col=0)
+        dfh = pd.read_excel(xls, "Yüksek", index_col=0)
+        dfl = pd.read_excel(xls, "Düşük", index_col=0)
 
-        start_dt = tarih_dt_sorted[0] - pd.Timedelta(days=5)
-        end_dt = tarih_dt_sorted[-1] + pd.Timedelta(days=1)
+        dfc.index = pd.to_datetime(dfc.index, dayfirst=True, errors="raise")
+        dfh.index = pd.to_datetime(dfh.index, dayfirst=True, errors="raise")
+        dfl.index = pd.to_datetime(dfl.index, dayfirst=True, errors="raise")
 
-        tum = []
+        master = dfc.index.sort_values(ascending=True)
+        ayarlar = yukle_ayarlar()
+        sayfa_df = {}
+
         for h in sorted(set(takip)):
-            tum.extend(hisse_gecmis_cek(h, start_dt, end_dt))
+            try:
+                dfs = pd.DataFrame(
+                    {
+                        "close": clean_numeric_series(dfc.get(h)),
+                        "high": clean_numeric_series(dfh.get(h)),
+                        "low": clean_numeric_series(dfl.get(h)),
+                    },
+                    index=master,
+                ).sort_index(ascending=True)
+                sonuc = hesapla_indikatorler(dfs, ayarlar)
+                for sa, ser in sonuc.items():
+                    al = align_to_master(ser.to_frame(h), master)
+                    if sa not in sayfa_df:
+                        sayfa_df[sa] = {}
+                    sayfa_df[sa][h] = al[h]
+            except Exception as e_item:
+                print(f"⚠️ {h} indikatör hesaplanamadı: {e_item}")
 
-        df = pd.DataFrame(tum)
-        tablolar = {
-            c: pivotla(df, c, takip, tarih_dt_sorted)
-            for c in ["Kapanış", "Yüksek", "Düşük", "Hacim(Lot)"]
-        }
+        with pd.ExcelWriter("indis_indicators.xlsx", engine="openpyxl", mode="w") as w:
+            for sa, sd in sayfa_df.items():
+                df_out = pd.concat(sd.values(), axis=1)
+                df_out.columns = list(sd.keys())
+                df_out.index.name = "Tarih"
+                df_out = df_out.sort_index(ascending=False)
+                df_out.index = pd.to_datetime(
+                    df_out.index, dayfirst=True, errors="coerce"
+                ).strftime("%d.%m.%Y")
+                df_out.to_excel(w, sheet_name=sa)
 
-        with pd.ExcelWriter("main_indis_fiyat.xlsx", engine="openpyxl") as w:
-            for c, p in tablolar.items():
-                p_out = p.copy()
-                p_out.index = p_out.index.strftime("%d.%m.%Y")
-                p_out.to_excel(w, sheet_name=c)
-
-        print("✅ main_indis_fiyat.xlsx oluşturuldu")
+        print("✅ indis_indicators.xlsx oluşturuldu")
     except Exception as e:
-        print(f"❌ main_indis_fiyat.xlsx oluşturulamadı: {e}")
+        print(f"❌ indis_indicators.xlsx oluşturulamadı: {e}")
 
 
 if __name__ == "__main__":
