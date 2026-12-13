@@ -126,7 +126,7 @@ try:
         for c in ["Kapanış", "Yüksek", "Düşük", "Hacim(Lot)"]
     }
 
-    with pd.ExcelWriter("fiyat.xlsx", engine="openpyxl") as w:
+    with pd.ExcelWriter("main_indis_fiyat.xlsx", engine="openpyxl") as w:
         for c, p in tablolar.items():
             p_out = p.copy()
             p_out.index = p_out.index.strftime("%d.%m.%Y")
