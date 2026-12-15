@@ -1,4 +1,4 @@
-name: PNG Charts Standalone
+name: PNG Manuel
 
 on:
   workflow_dispatch:
