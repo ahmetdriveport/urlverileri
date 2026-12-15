@@ -1,4 +1,4 @@
-name: fiatcnn Manuel Çalıştırma
+name: cnfiyat yedek manuel
 
 on:
   workflow_dispatch:
@@ -26,7 +26,7 @@ jobs:
         env:
           CI: "true"
           MAIN: ${{ secrets.MAIN }}
-        run: python fiatcnn.py
+        run: python cnfiyatyedek.py
 
       - name: Çıktı dosyasını artifact olarak yükle
         if: always()
