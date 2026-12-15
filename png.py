@@ -79,22 +79,9 @@ def clean_num(series: pd.Series) -> pd.Series:
     return pd.to_numeric(series, errors="coerce")
 
 
-def format_tarih(val) -> str:
-    dt = pd.to_datetime(val, dayfirst=True, errors="coerce")
-    if pd.notna(dt):
-        return dt.strftime("%d.%m.%Y")
-    return str(val).strip()
-
-
-def format_fiyat(val) -> str:
-    if pd.isna(val):
-        return "-"
-    return f"{float(val):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-
-
-def render_price_ema(task: tuple[str, pd.DataFrame, str]) -> str:
-    symbol, df, son_tarih = task
-    fig, ax = plt.subplots(figsize=(3.2, 1.45), dpi=100)
+def render_price_ema(task: tuple[str, pd.DataFrame]) -> str:
+    symbol, df = task
+    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
     fig.patch.set_facecolor("#FFFFFF")
     ax.set_facecolor("#FFFFFF")
 
@@ -107,23 +94,7 @@ def render_price_ema(task: tuple[str, pd.DataFrame, str]) -> str:
 
     ax.axis("off")
     ax.margins(x=0.01, y=0.06)
-    plt.subplots_adjust(left=0, right=1, top=1, bottom=0.18)
-
-    valid_close = df["Kapanış"].dropna()
-    son_fiyat_str = format_fiyat(valid_close.iloc[-1]) if not valid_close.empty else "-"
-
-    footer_text = f"{son_tarih}  |  {symbol}  |  {son_fiyat_str}"
-    fig.text(
-        0.5,
-        0.04,
-        footer_text,
-        ha="center",
-        va="bottom",
-        fontsize=8,
-        fontweight="bold",
-        color="#212121",
-        family="DejaVu Sans",
-    )
+    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
 
     out_path = FIYAT_EMA_OUT_DIR / f"{symbol}.png"
     fig.savefig(out_path, dpi=100)
@@ -286,7 +257,7 @@ def render_hacim(task: tuple[str, pd.DataFrame]) -> str:
 
 
 def build_tasks() -> tuple[
-    list[tuple[str, pd.DataFrame, str]],
+    list[tuple[str, pd.DataFrame]],
     list[tuple[str, pd.DataFrame]],
     list[tuple[str, pd.DataFrame]],
     list[tuple[str, pd.DataFrame]],
@@ -299,9 +270,7 @@ def build_tasks() -> tuple[
 
     df_close = pd.read_excel(fiyat_file, sheet_name=PRICE_SHEET, index_col=0)
     df_close.columns = df_close.columns.astype(str).str.strip()
-    df_close_slice = df_close.iloc[:MAX_BARS].iloc[::-1]
-    dates_ltr = pd.Series(df_close_slice.index).reset_index(drop=True)
-    df_close_ltr = df_close_slice.reset_index(drop=True)
+    df_close_ltr = df_close.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
 
     ema_dfs_ltr: dict[str, pd.DataFrame] = {}
     macd_dfs_ltr: dict[str, pd.DataFrame] = {}
@@ -348,24 +317,20 @@ def build_tasks() -> tuple[
             df_diosc_ltr = df_d.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
 
     # Fiyat + EMA görevleri
-    ema_tasks: list[tuple[str, pd.DataFrame, str]] = []
+    ema_tasks: list[tuple[str, pd.DataFrame]] = []
     for sym in takip_hisseler:
         if sym not in df_close_ltr.columns:
             continue
         if not all(sheet in ema_dfs_ltr and sym in ema_dfs_ltr[sheet].columns for sheet in EMA_SHEETS):
             continue
 
-        data = {
-            "Tarih": dates_ltr,
-            "Kapanış": clean_num(df_close_ltr[sym]),
-        }
+        data = {"Kapanış": clean_num(df_close_ltr[sym])}
         for sheet in EMA_SHEETS:
             data[sheet] = clean_num(ema_dfs_ltr[sheet][sym])
 
-        df_sym = pd.DataFrame(data).dropna(subset=["Kapanış"] + EMA_SHEETS, how="all").reset_index(drop=True)
+        df_sym = pd.DataFrame(data).dropna(how="all").reset_index(drop=True)
         if not df_sym.empty:
-            son_tarih = format_tarih(df_sym["Tarih"].iloc[-1])
-            ema_tasks.append((sym, df_sym.drop(columns=["Tarih"]), son_tarih))
+            ema_tasks.append((sym, df_sym))
 
     # MACD + Sinyal + Histogram görevleri
     macd_tasks: list[tuple[str, pd.DataFrame]] = []
