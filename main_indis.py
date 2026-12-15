@@ -128,6 +128,7 @@ try:
         for sayfa_adi, tablo in tablolar.items():
             p_out = tablo.copy()
             p_out.index = pd.to_datetime(p_out.index).strftime("%d.%m.%Y")
+            p_out.index.name = "Tarih"
             p_out.to_excel(w, sheet_name=sayfa_adi)
 
     print("✅ main_indis_fiyat.xlsx oluşturuldu")
