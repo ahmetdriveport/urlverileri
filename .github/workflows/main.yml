@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   run-main-all:
@@ -90,11 +91,61 @@ jobs:
           ls -lh indicators.xlsx || echo "❌ indicators.xlsx bulunamadi"
           python -c "import pandas as pd; xl=pd.ExcelFile('indicators.xlsx'); print('indicators.xlsx sayfalari:', xl.sheet_names); print('Hacim20 kolon sayisi:', len(pd.read_excel(xl,'Hacim20',nrows=2).columns) if 'Hacim20' in xl.sheet_names else 'YOK'); print('Hacim50 kolon sayisi:', len(pd.read_excel(xl,'Hacim50',nrows=2).columns) if 'Hacim50' in xl.sheet_names else 'YOK')" || true
 
-      - name: Download SektorPazar Artifact
-        uses: actions/download-artifact@v4
+      - name: Download SektorPazar Artifact from last successful run
+        uses: actions/github-script@v7
         with:
-          name: sektorpazar-excel
-          path: sektorpazar_in
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const { execSync } = require('child_process');
+            const { owner, repo } = context.repo;
+
+            const runs = await github.rest.actions.listWorkflowRuns({
+              owner,
+              repo,
+              workflow_id: 'sektorpazar.yml',
+              status: 'completed',
+              conclusion: 'success',
+              per_page: 5
+            });
+
+            if (!runs.data.workflow_runs.length) {
+              throw new Error('Başarılı sektorpazar workflow run bulunamadı.');
+            }
+
+            const runId = runs.data.workflow_runs[0].id;
+            const artifacts = await github.rest.actions.listWorkflowRunArtifacts({
+              owner,
+              repo,
+              run_id: runId
+            });
+
+            const target = artifacts.data.artifacts.find(a => a.name === 'sektorpazar-excel');
+            if (!target) {
+              throw new Error(`Run ${runId} içinde sektorpazar-excel artifact bulunamadı.`);
+            }
+
+            const download = await github.rest.actions.downloadArtifact({
+              owner,
+              repo,
+              artifact_id: target.id,
+              archive_format: 'zip'
+            });
+
+            const outDir = 'sektorpazar_in';
+            fs.mkdirSync(outDir, { recursive: true });
+            const zipPath = path.join(outDir, 'sektorpazar.zip');
+
+            const res = await fetch(download.url);
+            if (!res.ok) {
+              throw new Error(`Artifact zip indirilemedi: ${res.status} ${res.statusText}`);
+            }
+            const arrayBuffer = await res.arrayBuffer();
+            fs.writeFileSync(zipPath, Buffer.from(arrayBuffer));
+
+            execSync(`unzip -o "${zipPath}" -d "${outDir}"`, { stdio: 'inherit' });
+            console.log('sektorpazar_in içeriği:', fs.readdirSync(outDir));
 
       - name: Run endeks_kiyas.py
         run: |
