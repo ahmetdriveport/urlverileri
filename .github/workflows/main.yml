@@ -90,6 +90,27 @@ jobs:
           ls -lh indicators.xlsx || echo "❌ indicators.xlsx bulunamadi"
           python -c "import pandas as pd; xl=pd.ExcelFile('indicators.xlsx'); print('indicators.xlsx sayfalari:', xl.sheet_names); print('Hacim20 kolon sayisi:', len(pd.read_excel(xl,'Hacim20',nrows=2).columns) if 'Hacim20' in xl.sheet_names else 'YOK'); print('Hacim50 kolon sayisi:', len(pd.read_excel(xl,'Hacim50',nrows=2).columns) if 'Hacim50' in xl.sheet_names else 'YOK')" || true
 
+      - name: Download SektorPazar Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: sektorpazar-excel
+          path: sektorpazar_in
+
+      - name: Run endeks_kiyas.py
+        run: |
+          python endeks_kiyas.py
+          echo "--- endeks_kiyas.py sonrasi ---"
+          ls -lh endeks_kiyas.xlsx 2>/dev/null || echo "endeks_kiyas.xlsx yok"
+
+      - name: Upload Endeks Kiyas Excel
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: endeks-kiyas-results
+          path: endeks_kiyas.xlsx
+          retention-days: 6
+          if-no-files-found: ignore
+
       - name: Run png.py
         run: |
           python png.py
