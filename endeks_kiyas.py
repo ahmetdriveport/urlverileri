@@ -22,7 +22,24 @@ for c in df_endeks.columns:
     if c != "Tarih":
         df_endeks[c] = pd.to_numeric(df_endeks[c], errors="coerce")
 
-# 1. endeks kıyas (Hisse / XU100 * 10000)
+
+def scale_series_0_100(series: pd.Series) -> pd.Series:
+    """Bir seriyi kendi min-max aralığına göre 0-100 ölçekler."""
+    num = pd.to_numeric(series, errors="coerce")
+    valid = num.dropna()
+    if valid.empty:
+        return pd.Series([""] * len(series), index=series.index)
+
+    min_val = valid.min()
+    max_val = valid.max()
+    if pd.isna(min_val) or pd.isna(max_val) or max_val == min_val:
+        return pd.Series([""] * len(series), index=series.index)
+
+    scaled = ((num - min_val) / (max_val - min_val)) * 100.0
+    return scaled.apply(lambda x: round(float(x), 2) if pd.notna(x) else "")
+
+
+# 1. endeks kıyas (Hisse / XU100 * 10000 -> her hisse sütunu 0-100 ölçekli)
 df_xu100 = df_endeks[["Tarih", "XU100"]]
 df_merge = pd.merge(df_hisse, df_xu100, on="Tarih", how="inner")
 
@@ -32,12 +49,13 @@ for c in df_hisse.columns:
         calc_dict[c] = (df_merge[c] / df_merge["XU100"]) * 10000
 
 df_kiyas = pd.concat([df_merge[["Tarih"]], pd.DataFrame(calc_dict)], axis=1)
-df_kiyas_out = df_kiyas.copy()
-df_kiyas_out["Tarih"] = pd.to_datetime(df_kiyas_out["Tarih"], errors="coerce").dt.strftime("%d.%m.%Y")
-for c in df_kiyas_out.columns[1:]:
-    df_kiyas_out[c] = df_kiyas_out[c].apply(lambda x: round(float(x), 2) if pd.notna(x) else "")
 
-# 2. sektor kıyas (Hisse / Sektör Endeksi * 10000)
+df_kiyas_out = pd.DataFrame()
+df_kiyas_out["Tarih"] = pd.to_datetime(df_kiyas["Tarih"], errors="coerce").dt.strftime("%d.%m.%Y")
+for c in df_kiyas.columns[1:]:
+    df_kiyas_out[c] = scale_series_0_100(df_kiyas[c])
+
+# 2. sektor kıyas (Hisse / Sektör Endeksi * 10000 -> her hisse sütunu 0-100 ölçekli)
 sektor_map = dict(zip(df_sektor_map["Hisse"], df_sektor_map["Sektör"]))
 calc_sektor = {}
 for c in df_hisse.columns:
@@ -57,16 +75,15 @@ for c in df_hisse.columns:
             calc_sektor[c] = np.nan
 
 df_sektor_kiyas = pd.concat([df_hisse[["Tarih"]], pd.DataFrame(calc_sektor)], axis=1)
-df_sektor_kiyas_out = df_sektor_kiyas.copy()
-df_sektor_kiyas_out["Tarih"] = pd.to_datetime(
-    df_sektor_kiyas_out["Tarih"], errors="coerce"
-).dt.strftime("%d.%m.%Y")
-for c in df_sektor_kiyas_out.columns[1:]:
-    df_sektor_kiyas_out[c] = df_sektor_kiyas_out[c].apply(
-        lambda x: round(float(x), 2) if pd.notna(x) else ""
-    )
 
-# 3. sektor vs XU100 (Endeks / XU100 * 100)
+df_sektor_kiyas_out = pd.DataFrame()
+df_sektor_kiyas_out["Tarih"] = pd.to_datetime(
+    df_sektor_kiyas["Tarih"], errors="coerce"
+).dt.strftime("%d.%m.%Y")
+for c in df_sektor_kiyas.columns[1:]:
+    df_sektor_kiyas_out[c] = scale_series_0_100(df_sektor_kiyas[c])
+
+# 3. sektor vs XU100 (Endeks / XU100 * 100 -> her endeks sütunu 0-100 ölçekli)
 calc_sektorxu = {}
 for s in df_endeks.columns:
     if s != "Tarih":
@@ -76,35 +93,39 @@ for s in df_endeks.columns:
             calc_sektorxu[s] = (df_endeks[s] / df_endeks["XU100"]) * 100
 
 df_sektorxu = pd.concat([df_endeks[["Tarih"]], pd.DataFrame(calc_sektorxu)], axis=1)
-df_sektorxu_out = df_sektorxu.copy()
+
+df_sektorxu_out = pd.DataFrame()
 df_sektorxu_out["Tarih"] = pd.to_datetime(
-    df_sektorxu_out["Tarih"], errors="coerce"
+    df_sektorxu["Tarih"], errors="coerce"
 ).dt.strftime("%d.%m.%Y")
-for c in df_sektorxu_out.columns[1:]:
-    df_sektorxu_out[c] = df_sektorxu_out[c].apply(
-        lambda x: round(float(x), 2) if pd.notna(x) else ""
-    )
+for c in df_sektorxu.columns[1:]:
+    df_sektorxu_out[c] = scale_series_0_100(df_sektorxu[c])
 
 
 # 4. hisse konum 0-100
 def create_lastdate_long(df_k, df_sk):
-    latest_date = pd.to_datetime(df_k["Tarih"], dayfirst=True, errors="coerce").max()
+    df_k_work = df_k.copy()
+    df_sk_work = df_sk.copy()
+    df_k_work["Tarih_str"] = pd.to_datetime(df_k_work["Tarih"], errors="coerce").dt.strftime("%d.%m.%Y")
+    df_sk_work["Tarih_str"] = pd.to_datetime(df_sk_work["Tarih"], errors="coerce").dt.strftime("%d.%m.%Y")
+
+    latest_date = pd.to_datetime(df_k["Tarih"], errors="coerce").max()
     latest_str = latest_date.strftime("%d.%m.%Y")
     records = []
     hisse_list = [c for c in df_k.columns if c != "Tarih"]
 
     for col in hisse_list:
-        series_xu = pd.to_numeric(df_k[col], errors="coerce").dropna()
-        row_xu = df_k.loc[df_k["Tarih"] == latest_str, col]
+        series_xu = pd.to_numeric(df_k_work[col], errors="coerce").dropna()
+        row_xu = df_k_work.loc[df_k_work["Tarih_str"] == latest_str, col]
         val_today_xu = (
             pd.to_numeric(row_xu.values[0], errors="coerce")
             if not series_xu.empty and not row_xu.empty
             else np.nan
         )
 
-        if col in df_sk.columns:
-            series_sec = pd.to_numeric(df_sk[col], errors="coerce").dropna()
-            row_sec = df_sk.loc[df_sk["Tarih"] == latest_str, col]
+        if col in df_sk_work.columns:
+            series_sec = pd.to_numeric(df_sk_work[col], errors="coerce").dropna()
+            row_sec = df_sk_work.loc[df_sk_work["Tarih_str"] == latest_str, col]
             val_today_sec = (
                 pd.to_numeric(row_sec.values[0], errors="coerce")
                 if not series_sec.empty and not row_sec.empty
@@ -132,13 +153,13 @@ def create_lastdate_long(df_k, df_sk):
     return pd.DataFrame(records, columns=["Tarih", "Hisse Kodu", "XU100 Konum", "Sektör Konum"])
 
 
-df_last = create_lastdate_long(df_kiyas_out, df_sektor_kiyas_out)
+df_last = create_lastdate_long(df_kiyas, df_sektor_kiyas)
 
 
 # 5. endeks konum 0-100
 def create_lastdate_endeks(df_sx):
     df_work = df_sx.copy()
-    df_work["Tarih_dt"] = pd.to_datetime(df_work["Tarih"], dayfirst=True, errors="coerce")
+    df_work["Tarih_dt"] = pd.to_datetime(df_work["Tarih"], errors="coerce")
     latest_date = df_work["Tarih_dt"].max()
     latest_str = latest_date.strftime("%d.%m.%Y")
 
@@ -172,7 +193,7 @@ def create_lastdate_endeks(df_sx):
     return pd.DataFrame(records, columns=["Tarih", "Endeks Kodu", "Konum 0-100"])
 
 
-df_endeks_last = create_lastdate_endeks(df_sektorxu_out)
+df_endeks_last = create_lastdate_endeks(df_sektorxu)
 
 out_dir = os.path.dirname(output_path)
 if out_dir:
