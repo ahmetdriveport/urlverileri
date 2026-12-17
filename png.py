@@ -14,13 +14,20 @@ BOLLINGER_OUT_DIR = BASE_OUT_DIR / "bollinger_png"
 RSI_OUT_DIR = BASE_OUT_DIR / "rsi_png"
 DIOSC_OUT_DIR = BASE_OUT_DIR / "diosc_png"
 HACIM_OUT_DIR = BASE_OUT_DIR / "hacim_png"
+HISSE_VS_XU100_OUT_DIR = BASE_OUT_DIR / "hisse_vs_xu100_png"
+HISSE_VS_SEKTOR_OUT_DIR = BASE_OUT_DIR / "hisse_vs_sektor_png"
 
-FIYAT_EMA_OUT_DIR.mkdir(parents=True, exist_ok=True)
-MACD_OUT_DIR.mkdir(parents=True, exist_ok=True)
-BOLLINGER_OUT_DIR.mkdir(parents=True, exist_ok=True)
-RSI_OUT_DIR.mkdir(parents=True, exist_ok=True)
-DIOSC_OUT_DIR.mkdir(parents=True, exist_ok=True)
-HACIM_OUT_DIR.mkdir(parents=True, exist_ok=True)
+for out_dir in [
+    FIYAT_EMA_OUT_DIR,
+    MACD_OUT_DIR,
+    BOLLINGER_OUT_DIR,
+    RSI_OUT_DIR,
+    DIOSC_OUT_DIR,
+    HACIM_OUT_DIR,
+    HISSE_VS_XU100_OUT_DIR,
+    HISSE_VS_SEKTOR_OUT_DIR,
+]:
+    out_dir.mkdir(parents=True, exist_ok=True)
 
 PRICE_SHEET = "Kapanış"
 EMA_SHEETS = ["EMA_23", "EMA_50", "EMA_100"]
@@ -29,6 +36,8 @@ BB_SHEETS = ["BB_Ust", "BB_Orta", "BB_Alt"]
 RSI_SHEET = "RSI"
 DIOSC_SHEET = "DIOSC"
 HACIM_SHEETS = ["Hacim20", "Hacim50"]
+HISSE_VS_XU100_SHEET = "hisse vs xu100"
+HISSE_VS_SEKTOR_SHEET = "hisse vs sektor"
 MAX_BARS = 450
 
 
@@ -256,7 +265,54 @@ def render_hacim(task: tuple[str, pd.DataFrame]) -> str:
     return symbol
 
 
+def _render_four_band_chart(symbol: str, values: pd.Series, out_dir: Path) -> str:
+    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
+    fig.patch.set_facecolor("#FFFFFF")
+    ax.set_facecolor("#FFFFFF")
+
+    # 4 seviye arka plan: 0-25 pembe, 25-50 mavi, 50-75 pembe, 75-100 mavi
+    ax.axhspan(0, 25, facecolor="#FCE4EC", alpha=0.95, zorder=1)
+    ax.axhspan(25, 50, facecolor="#E3F2FD", alpha=0.95, zorder=1)
+    ax.axhspan(50, 75, facecolor="#FCE4EC", alpha=0.95, zorder=1)
+    ax.axhspan(75, 100, facecolor="#E3F2FD", alpha=0.95, zorder=1)
+
+    # 25, 50, 75 yatay ayırıcı çizgiler
+    ax.axhline(25, color="#9E9E9E", linewidth=0.45, linestyle="--", alpha=0.65, zorder=2)
+    ax.axhline(50, color="#757575", linewidth=0.55, alpha=0.75, zorder=2)
+    ax.axhline(75, color="#9E9E9E", linewidth=0.45, linestyle="--", alpha=0.65, zorder=2)
+
+    # Siyah veri çizgisi
+    x = range(len(values))
+    ax.plot(x, values, color="#000000", linewidth=1.15, zorder=3)
+
+    ax.set_ylim(0, 100)
+    ax.axis("off")
+    ax.margins(x=0.01, y=0)
+    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
+
+    out_path = out_dir / f"{symbol}.png"
+    fig.savefig(out_path, dpi=100)
+    plt.close(fig)
+
+    with Image.open(out_path) as im:
+        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
+
+    return symbol
+
+
+def render_hisse_vs_xu100(task: tuple[str, pd.DataFrame]) -> str:
+    symbol, df = task
+    return _render_four_band_chart(symbol, df["deger"], HISSE_VS_XU100_OUT_DIR)
+
+
+def render_hisse_vs_sektor(task: tuple[str, pd.DataFrame]) -> str:
+    symbol, df = task
+    return _render_four_band_chart(symbol, df["deger"], HISSE_VS_SEKTOR_OUT_DIR)
+
+
 def build_tasks() -> tuple[
+    list[tuple[str, pd.DataFrame]],
+    list[tuple[str, pd.DataFrame]],
     list[tuple[str, pd.DataFrame]],
     list[tuple[str, pd.DataFrame]],
     list[tuple[str, pd.DataFrame]],
@@ -400,18 +456,78 @@ def build_tasks() -> tuple[
             if not df_sym.empty:
                 hacim_tasks.append((sym, df_sym))
 
-    return ema_tasks, macd_tasks, bb_tasks, rsi_tasks, diosc_tasks, hacim_tasks
+    # endeks_kiyas.xlsx görevleri (hisse vs xu100 & hisse vs sektor)
+    hisse_xu100_tasks: list[tuple[str, pd.DataFrame]] = []
+    hisse_sektor_tasks: list[tuple[str, pd.DataFrame]] = []
+    try:
+        ek_file = resolve_input_file("endeks_kiyas.xlsx")
+        with pd.ExcelFile(ek_file) as xls_ek:
+            ek_sheets = set(xls_ek.sheet_names)
+
+            if HISSE_VS_XU100_SHEET in ek_sheets:
+                df_hxu = pd.read_excel(xls_ek, sheet_name=HISSE_VS_XU100_SHEET, index_col=0)
+                df_hxu.columns = df_hxu.columns.astype(str).str.strip()
+                df_hxu_ltr = df_hxu.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+                for sym in takip_hisseler:
+                    if sym not in df_hxu_ltr.columns:
+                        continue
+                    df_sym = (
+                        pd.DataFrame({"deger": clean_num(df_hxu_ltr[sym])})
+                        .dropna(how="all")
+                        .reset_index(drop=True)
+                    )
+                    if not df_sym.empty:
+                        hisse_xu100_tasks.append((sym, df_sym))
+
+            if HISSE_VS_SEKTOR_SHEET in ek_sheets:
+                df_hsek = pd.read_excel(xls_ek, sheet_name=HISSE_VS_SEKTOR_SHEET, index_col=0)
+                df_hsek.columns = df_hsek.columns.astype(str).str.strip()
+                df_hsek_ltr = df_hsek.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+                for sym in takip_hisseler:
+                    if sym not in df_hsek_ltr.columns:
+                        continue
+                    df_sym = (
+                        pd.DataFrame({"deger": clean_num(df_hsek_ltr[sym])})
+                        .dropna(how="all")
+                        .reset_index(drop=True)
+                    )
+                    if not df_sym.empty:
+                        hisse_sektor_tasks.append((sym, df_sym))
+    except FileNotFoundError:
+        print("⚠️ 'endeks_kiyas.xlsx' bulunamadı; hisse vs xu100 / hisse vs sektor PNG'leri atlandı.")
+
+    return (
+        ema_tasks,
+        macd_tasks,
+        bb_tasks,
+        rsi_tasks,
+        diosc_tasks,
+        hacim_tasks,
+        hisse_xu100_tasks,
+        hisse_sektor_tasks,
+    )
 
 
 def main() -> None:
-    ema_tasks, macd_tasks, bb_tasks, rsi_tasks, diosc_tasks, hacim_tasks = build_tasks()
+    (
+        ema_tasks,
+        macd_tasks,
+        bb_tasks,
+        rsi_tasks,
+        diosc_tasks,
+        hacim_tasks,
+        hisse_xu100_tasks,
+        hisse_sektor_tasks,
+    ) = build_tasks()
     print(
         f"Fiyat/EMA: {len(ema_tasks)} | "
         f"MACD: {len(macd_tasks)} | "
         f"Bollinger: {len(bb_tasks)} | "
         f"RSI: {len(rsi_tasks)} | "
         f"DIOSC: {len(diosc_tasks)} | "
-        f"Hacim: {len(hacim_tasks)}"
+        f"Hacim: {len(hacim_tasks)} | "
+        f"Hisse vs XU100: {len(hisse_xu100_tasks)} | "
+        f"Hisse vs Sektör: {len(hisse_sektor_tasks)}"
     )
 
     if ema_tasks:
@@ -443,6 +559,16 @@ def main() -> None:
         with ProcessPoolExecutor() as pool:
             done_hacim = list(pool.map(render_hacim, hacim_tasks))
         print(f"✅ {len(done_hacim)} adet Hacim PNG '{HACIM_OUT_DIR}' klasörüne yazıldı.")
+
+    if hisse_xu100_tasks:
+        with ProcessPoolExecutor() as pool:
+            done_hxu = list(pool.map(render_hisse_vs_xu100, hisse_xu100_tasks))
+        print(f"✅ {len(done_hxu)} adet Hisse vs XU100 PNG '{HISSE_VS_XU100_OUT_DIR}' klasörüne yazıldı.")
+
+    if hisse_sektor_tasks:
+        with ProcessPoolExecutor() as pool:
+            done_hsek = list(pool.map(render_hisse_vs_sektor, hisse_sektor_tasks))
+        print(f"✅ {len(done_hsek)} adet Hisse vs Sektör PNG '{HISSE_VS_SEKTOR_OUT_DIR}' klasörüne yazıldı.")
 
 
 if __name__ == "__main__":
