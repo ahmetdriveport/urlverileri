@@ -59,6 +59,71 @@ jobs:
           run-id: ${{ steps.latest_run.outputs.run_id }}
           github-token: ${{ github.token }}
 
+      - name: Download main-indis-fiyat and sektorpazar artifacts
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const { execSync } = require('child_process');
+            const { owner, repo } = context.repo;
+
+            async function downloadLatestArtifact(workflowId, artifactName, outDir) {
+              const runs = await github.rest.actions.listWorkflowRuns({
+                owner,
+                repo,
+                workflow_id: workflowId,
+                status: 'completed',
+                conclusion: 'success',
+                per_page: 5
+              });
+
+              if (!runs.data.workflow_runs.length) {
+                throw new Error(`${workflowId} için başarılı run bulunamadı.`);
+              }
+
+              const runId = runs.data.workflow_runs[0].id;
+              const artifacts = await github.rest.actions.listWorkflowRunArtifacts({
+                owner,
+                repo,
+                run_id: runId
+              });
+
+              const target = artifacts.data.artifacts.find(a => a.name === artifactName);
+              if (!target) {
+                throw new Error(`Run ${runId} (${workflowId}) içinde "${artifactName}" artifact bulunamadı.`);
+              }
+
+              const download = await github.rest.actions.downloadArtifact({
+                owner,
+                repo,
+                artifact_id: target.id,
+                archive_format: 'zip'
+              });
+
+              fs.mkdirSync(outDir, { recursive: true });
+              const zipPath = path.join(outDir, `${artifactName}.zip`);
+
+              const res = await fetch(download.url);
+              if (!res.ok) {
+                throw new Error(`"${artifactName}" zip indirilemedi: ${res.status} ${res.statusText}`);
+              }
+              const arrayBuffer = await res.arrayBuffer();
+              fs.writeFileSync(zipPath, Buffer.from(arrayBuffer));
+
+              execSync(`unzip -o "${zipPath}" -d "${outDir}"`, { stdio: 'inherit' });
+              fs.unlinkSync(zipPath);
+            }
+
+            await downloadLatestArtifact('main.yml', 'main-indis-fiyat-results', '.');
+            await downloadLatestArtifact('sektorpazar.yml', 'sektorpazar-excel', 'sektorpazar_in');
+
+      - name: Run endeks_kiyas.py
+        run: |
+          python endeks_kiyas.py
+          ls -lh endeks_kiyas.xlsx
+
       - name: Run png.py
         run: python png.py
 
