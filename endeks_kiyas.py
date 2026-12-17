@@ -39,7 +39,7 @@ def scale_series_0_100(series: pd.Series) -> pd.Series:
     return scaled.apply(lambda x: round(float(x), 2) if pd.notna(x) else "")
 
 
-# 1. endeks kıyas (Hisse / XU100 * 10000 -> her hisse sütunu 0-100 ölçekli)
+# 1. hisse vs xu100 (Hisse / XU100 * 10000 -> her hisse sütunu 0-100 ölçekli)
 df_xu100 = df_endeks[["Tarih", "XU100"]]
 df_merge = pd.merge(df_hisse, df_xu100, on="Tarih", how="inner")
 
@@ -55,7 +55,7 @@ df_kiyas_out["Tarih"] = pd.to_datetime(df_kiyas["Tarih"], errors="coerce").dt.st
 for c in df_kiyas.columns[1:]:
     df_kiyas_out[c] = scale_series_0_100(df_kiyas[c])
 
-# 2. sektor kıyas (Hisse / Sektör Endeksi * 10000 -> her hisse sütunu 0-100 ölçekli)
+# 2. hisse vs sektor (Hisse / Sektör Endeksi * 10000 -> her hisse sütunu 0-100 ölçekli)
 sektor_map = dict(zip(df_sektor_map["Hisse"], df_sektor_map["Sektör"]))
 calc_sektor = {}
 for c in df_hisse.columns:
@@ -200,8 +200,8 @@ if out_dir:
     os.makedirs(out_dir, exist_ok=True)
 
 with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
-    df_kiyas_out.to_excel(writer, sheet_name="endeks kıyas", index=False)
-    df_sektor_kiyas_out.to_excel(writer, sheet_name="sektor kıyas", index=False)
+    df_kiyas_out.to_excel(writer, sheet_name="hisse vs xu100", index=False)
+    df_sektor_kiyas_out.to_excel(writer, sheet_name="hisse vs sektor", index=False)
     df_sektorxu_out.to_excel(writer, sheet_name="sektor vs XU100", index=False)
     df_last.to_excel(writer, sheet_name="hisse konum 0-100", index=False)
     df_endeks_last.to_excel(writer, sheet_name="endeks konum 0-100", index=False)
