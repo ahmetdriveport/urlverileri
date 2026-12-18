@@ -149,7 +149,7 @@ def render_gaijin(task: tuple[str, pd.Series]) -> str:
     fig.patch.set_facecolor("#FFFFFF")
     ax.set_facecolor("#FFFFFF")
 
-    # Sol (0) = en eski tarih, Sağ (N-1) = en yeni tarih
+    # Sol (0) = en eski tarih, Sag (N-1) = en yeni tarih
     x = range(len(values))
     ax.plot(x, values, color="#1565C0", linewidth=1.15, zorder=3)
 
@@ -217,7 +217,7 @@ def main() -> None:
     dupes = df.duplicated(subset=["Tarih", "HISSE_KODU"], keep=False)
     dropped = df[dupes]
     if not dropped.empty:
-        logger.warning(f"{len(dropped)} satır duplicate olduğu için iptal edildi")
+        logger.warning(f"{len(dropped)} satir duplicate oldugu icin iptal edildi")
     df = df[~dupes]
 
     pivot_df = df.pivot(index="Tarih", columns="HISSE_KODU", values="YAB_ORAN_END")
@@ -230,14 +230,14 @@ def main() -> None:
     pivot_excel = pivot_df.copy()
     pivot_excel.index = pivot_excel.index.strftime("%d.%m.%Y")
     pivot_excel.to_excel(PIVOT_FILE, engine="openpyxl")
-    logger.info(f"{pivot_excel.shape} boyutlu pivot {PIVOT_FILE} yazıldı")
+    logger.info(f"{pivot_excel.shape} boyutlu pivot {PIVOT_FILE} yazildi")
 
     tasks = build_gaijin_tasks(pivot_df, hisseler)
-    logger.info(f"Gaijin PNG görev sayısı: {len(tasks)}")
+    logger.info(f"Gaijin PNG gorev sayisi: {len(tasks)}")
     if tasks:
         with ProcessPoolExecutor() as pool:
             done = list(pool.map(render_gaijin, tasks))
-        logger.info(f"{len(done)} adet Gaijin PNG '{GAIJIN_OUT_DIR}' klasörüne yazıldı.")
+        logger.info(f"{len(done)} adet Gaijin PNG '{GAIJIN_OUT_DIR}' klasorune yazildi.")
 
 
 if __name__ == "__main__":
