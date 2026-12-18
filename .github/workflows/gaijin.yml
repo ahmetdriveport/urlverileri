@@ -8,6 +8,8 @@ on:
 jobs:
   run-script:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
@@ -16,6 +18,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
 
       - name: Install Chrome
         run: |
@@ -25,16 +28,73 @@ jobs:
       - name: Install dependencies
         run: |
           pip install --upgrade pip
-          pip install --upgrade requests pandas selenium webdriver-manager openpyxl
+          pip install --upgrade requests pandas selenium webdriver-manager openpyxl matplotlib pillow
 
       - name: Run gaijin
         env:
           GAIJIN: ${{ secrets.GAIJIN }}
         run: python gaijin.py
 
+      - name: Check generated outputs
+        run: |
+          ls -la pivot_gaijin.xlsx || true
+          ls -la charts_450/gaijin_png | head -n 20 || true
+
       - name: Upload Excel artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pivot-gaijin-excel
           path: pivot_gaijin.xlsx
           retention-days: 6
+          if-no-files-found: ignore
+
+      - name: Upload PNG artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: charts-450-gaijin-png
+          path: charts_450/gaijin_png/*.png
+          retention-days: 6
+          if-no-files-found: ignore
+
+      - name: Push PNGs to charts branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          if [ ! -d "charts_450/gaijin_png" ] || [ -z "$(ls -A charts_450/gaijin_png 2>/dev/null)" ]; then
+            echo "PNG bulunamadi, charts branch push atlandi."
+            exit 0
+          fi
+
+          rm -rf /tmp/charts_work /tmp/charts_repo
+          mkdir -p /tmp/charts_work/charts_450/gaijin_png
+          cp -a charts_450/gaijin_png/. /tmp/charts_work/charts_450/gaijin_png/
+
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          if git ls-remote --exit-code --heads origin charts >/dev/null 2>&1; then
+            git clone --depth 1 --branch charts "${REMOTE_URL}" /tmp/charts_repo
+            rm -rf /tmp/charts_repo/charts_450/gaijin_png
+            mkdir -p /tmp/charts_repo/charts_450/gaijin_png
+            cp -a /tmp/charts_work/charts_450/gaijin_png/. /tmp/charts_repo/charts_450/gaijin_png/
+
+            git -C /tmp/charts_repo add -f charts_450/gaijin_png
+            if git -C /tmp/charts_repo diff --cached --quiet; then
+              echo "Degisiklik yok, push atlandi."
+            else
+              git -C /tmp/charts_repo commit -m "Update gaijin PNG charts (${GITHUB_RUN_NUMBER})"
+              git -C /tmp/charts_repo push origin charts
+            fi
+          else
+            git -C /tmp/charts_work init -b charts
+            git -C /tmp/charts_work add -f charts_450/gaijin_png
+            git -C /tmp/charts_work commit -m "Initial gaijin PNG charts (${GITHUB_RUN_NUMBER})"
+            git -C /tmp/charts_work remote add origin "${REMOTE_URL}"
+            git -C /tmp/charts_work push -u origin charts
+          fi
