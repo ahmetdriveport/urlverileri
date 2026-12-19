@@ -14,7 +14,7 @@ def safe_div(a, b):
 def compute_returns(df, col, today, today_str):
     s = df.set_index("Tarih")[col].astype(float).sort_index()
     if today not in s.index or pd.isna(s.loc[today]):
-        return [today_str, col, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan]
+        return [today_str, col, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan]
 
     fiyat_today = s.loc[today]
     pos = s.index.get_loc(today)
@@ -34,7 +34,7 @@ def compute_returns(df, col, today, today_str):
     year_start = today - pd.DateOffset(years=1)
     mask = (s.index >= year_start) & (s.index <= today)
     if mask.sum() == 0:
-        year_low, year_high, max_gain_loss, tl_konum = np.nan, np.nan, np.nan, np.nan
+        year_low, year_high, max_gain_loss = np.nan, np.nan, np.nan
     else:
         year_low = s.loc[mask].min()
         year_high = s.loc[mask].max()
@@ -46,11 +46,6 @@ def compute_returns(df, col, today, today_str):
             else (year_high / year_low - 1) * 100
             if low_date < high_date
             else (year_low / year_high - 1) * 100
-        )
-        tl_konum = (
-            np.nan
-            if pd.isna(year_low) or pd.isna(year_high) or year_high == year_low
-            else (fiyat_today - year_low) / (year_high - year_low) * 100
         )
 
     return [
@@ -65,7 +60,6 @@ def compute_returns(df, col, today, today_str):
         year_low,
         year_high,
         max_gain_loss,
-        tl_konum,
     ]
 
 
@@ -115,7 +109,6 @@ def main():
                 "Yıl Düşük",
                 "Yıl Yüksek",
                 "Max Kar/Zarar",
-                "TL Konum",
             ],
         )
         for c in returns_table.columns[2:]:
