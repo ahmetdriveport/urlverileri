@@ -229,8 +229,25 @@ def main() -> None:
 
     pivot_excel = pivot_df.copy()
     pivot_excel.index = pivot_excel.index.strftime("%d.%m.%Y")
-    pivot_excel.to_excel(PIVOT_FILE, engine="openpyxl")
-    logger.info(f"{pivot_excel.shape} boyutlu pivot {PIVOT_FILE} yazildi")
+
+    latest_dt = pivot_df.index[0]
+    latest_str = latest_dt.strftime("%d.%m.%Y")
+    latest_series = pd.to_numeric(pivot_df.loc[latest_dt], errors="coerce").round(2)
+    latest_df = pd.DataFrame(
+        {
+            "Tarih": latest_str,
+            "Hisse Kodu": latest_series.index,
+            "Yabanci Oran%": latest_series.values,
+        }
+    ).reset_index(drop=True)
+
+    with pd.ExcelWriter(PIVOT_FILE, engine="openpyxl") as writer:
+        pivot_excel.to_excel(writer, sheet_name="Pivot")
+        latest_df.to_excel(writer, sheet_name="Son_Tarih", index=False)
+
+    logger.info(
+        f"{pivot_excel.shape} boyutlu pivot ve {len(latest_df)} satirlik Son_Tarih sayfasi '{PIVOT_FILE}' dosyasina yazildi"
+    )
 
     tasks = build_gaijin_tasks(pivot_df, hisseler)
     logger.info(f"Gaijin PNG gorev sayisi: {len(tasks)}")
