@@ -39,6 +39,40 @@ def scale_series_0_100(series: pd.Series) -> pd.Series:
     return scaled.apply(lambda x: round(float(x), 2) if pd.notna(x) else "")
 
 
+def calc_last_konum_0_100(df_series: pd.DataFrame, col: str, latest_date: pd.Timestamp):
+    """Verilen seride son tarihin kendi min-max aralığına göre 0-100 konumunu döndürür."""
+    if col not in df_series.columns:
+        return ""
+    series = pd.to_numeric(df_series[col], errors="coerce").dropna()
+    if series.empty:
+        return ""
+
+    min_val, max_val = series.min(), series.max()
+    if pd.isna(min_val) or pd.isna(max_val) or max_val == min_val:
+        return ""
+
+    today_vals = pd.to_numeric(
+        df_series.loc[df_series["Tarih"] == latest_date, col],
+        errors="coerce",
+    ).dropna()
+    if today_vals.empty:
+        return ""
+
+    val_today = today_vals.iloc[0]
+    if pd.isna(val_today):
+        return ""
+    if val_today == max_val:
+        return 100.0
+    return round(float((val_today - min_val) / (max_val - min_val) * 100.0), 2)
+
+
+# 0. fiyat 0-100 (TL bazlı zaman serisi ölçekleme)
+df_fiyat_out = pd.DataFrame()
+df_fiyat_out["Tarih"] = pd.to_datetime(df_hisse["Tarih"], errors="coerce").dt.strftime("%d.%m.%Y")
+for c in df_hisse.columns:
+    if c != "Tarih":
+        df_fiyat_out[c] = scale_series_0_100(df_hisse[c])
+
 # 1. hisse vs xu100 (Hisse / XU100 * 10000 -> her hisse sütunu 0-100 ölçekli)
 df_xu100 = df_endeks[["Tarih", "XU100"]]
 df_merge = pd.merge(df_hisse, df_xu100, on="Tarih", how="inner")
@@ -102,62 +136,30 @@ for c in df_sektorxu.columns[1:]:
     df_sektorxu_out[c] = scale_series_0_100(df_sektorxu[c])
 
 
-# 4. hisse konum 0-100
-def create_lastdate_long(df_k, df_sk):
-    df_k_work = df_k.copy()
-    df_sk_work = df_sk.copy()
-    df_k_work["Tarih_str"] = pd.to_datetime(df_k_work["Tarih"], errors="coerce").dt.strftime("%d.%m.%Y")
-    df_sk_work["Tarih_str"] = pd.to_datetime(df_sk_work["Tarih"], errors="coerce").dt.strftime("%d.%m.%Y")
-
+# 4. hisse konum 0-100 (XU100 Konum + Sektör Konum + TL Konum)
+def create_lastdate_long(df_k, df_sk, df_tl):
     latest_date = pd.to_datetime(df_k["Tarih"], errors="coerce").max()
     latest_str = latest_date.strftime("%d.%m.%Y")
     records = []
     hisse_list = [c for c in df_k.columns if c != "Tarih"]
 
     for col in hisse_list:
-        series_xu = pd.to_numeric(df_k_work[col], errors="coerce").dropna()
-        row_xu = df_k_work.loc[df_k_work["Tarih_str"] == latest_str, col]
-        val_today_xu = (
-            pd.to_numeric(row_xu.values[0], errors="coerce")
-            if not series_xu.empty and not row_xu.empty
-            else np.nan
-        )
+        konum_xu = calc_last_konum_0_100(df_k, col, latest_date)
+        konum_sec = calc_last_konum_0_100(df_sk, col, latest_date)
+        konum_tl = calc_last_konum_0_100(df_tl, col, latest_date)
+        records.append([latest_str, col, konum_xu, konum_sec, konum_tl])
 
-        if col in df_sk_work.columns:
-            series_sec = pd.to_numeric(df_sk_work[col], errors="coerce").dropna()
-            row_sec = df_sk_work.loc[df_sk_work["Tarih_str"] == latest_str, col]
-            val_today_sec = (
-                pd.to_numeric(row_sec.values[0], errors="coerce")
-                if not series_sec.empty and not row_sec.empty
-                else np.nan
-            )
-        else:
-            series_sec = pd.Series(dtype=float)
-            val_today_sec = np.nan
-
-        min_xu, max_xu = (series_xu.min(), series_xu.max()) if not series_xu.empty else (np.nan, np.nan)
-        min_sec, max_sec = (series_sec.min(), series_sec.max()) if not series_sec.empty else (np.nan, np.nan)
-
-        if pd.isna(val_today_xu) or pd.isna(min_xu) or pd.isna(max_xu) or max_xu == min_xu:
-            konum_xu = ""
-        else:
-            konum_xu = round(float((val_today_xu - min_xu) / (max_xu - min_xu) * 100), 2)
-
-        if pd.isna(val_today_sec) or pd.isna(min_sec) or pd.isna(max_sec) or max_sec == min_sec:
-            konum_sec = ""
-        else:
-            konum_sec = round(float((val_today_sec - min_sec) / (max_sec - min_sec) * 100), 2)
-
-        records.append([latest_str, col, konum_xu, konum_sec])
-
-    return pd.DataFrame(records, columns=["Tarih", "Hisse Kodu", "XU100 Konum", "Sektör Konum"])
+    return pd.DataFrame(
+        records,
+        columns=["Tarih", "Hisse Kodu", "XU100 Konum", "Sektör Konum", "TL Konum"],
+    )
 
 
-df_last = create_lastdate_long(df_kiyas, df_sektor_kiyas)
+df_last = create_lastdate_long(df_kiyas, df_sektor_kiyas, df_hisse)
 
 
-# 5. endeks konum 0-100
-def create_lastdate_endeks(df_sx):
+# 5. endeks konum 0-100 (Konum 0-100 + TL Konum)
+def create_lastdate_endeks(df_sx, df_tl_endeks):
     df_work = df_sx.copy()
     df_work["Tarih_dt"] = pd.to_datetime(df_work["Tarih"], errors="coerce")
     latest_date = df_work["Tarih_dt"].max()
@@ -172,28 +174,30 @@ def create_lastdate_endeks(df_sx):
         if series.empty:
             continue
 
-        today_vals = pd.to_numeric(
-            df_work.loc[df_work["Tarih_dt"] == latest_date, col],
-            errors="coerce",
-        ).dropna()
-        val_today = today_vals.iloc[0] if not today_vals.empty else np.nan
-        min_val, max_val = series.min(), series.max()
-
         if col == "XU100":
             konum = 100.0
-        elif pd.isna(val_today) or max_val == min_val:
-            konum = ""
-        elif val_today == max_val:
-            konum = 100.0
         else:
-            konum = round(float((val_today - min_val) / (max_val - min_val) * 100), 2)
+            today_vals = pd.to_numeric(
+                df_work.loc[df_work["Tarih_dt"] == latest_date, col],
+                errors="coerce",
+            ).dropna()
+            val_today = today_vals.iloc[0] if not today_vals.empty else np.nan
+            min_val, max_val = series.min(), series.max()
 
-        records.append([latest_str, col, konum])
+            if pd.isna(val_today) or max_val == min_val:
+                konum = ""
+            elif val_today == max_val:
+                konum = 100.0
+            else:
+                konum = round(float((val_today - min_val) / (max_val - min_val) * 100), 2)
 
-    return pd.DataFrame(records, columns=["Tarih", "Endeks Kodu", "Konum 0-100"])
+        konum_tl = calc_last_konum_0_100(df_tl_endeks, col, latest_date)
+        records.append([latest_str, col, konum, konum_tl])
+
+    return pd.DataFrame(records, columns=["Tarih", "Endeks Kodu", "Konum 0-100", "TL Konum"])
 
 
-df_endeks_last = create_lastdate_endeks(df_sektorxu)
+df_endeks_last = create_lastdate_endeks(df_sektorxu, df_endeks)
 
 out_dir = os.path.dirname(output_path)
 if out_dir:
@@ -203,6 +207,7 @@ with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
     df_kiyas_out.to_excel(writer, sheet_name="hisse vs xu100", index=False)
     df_sektor_kiyas_out.to_excel(writer, sheet_name="hisse vs sektor", index=False)
     df_sektorxu_out.to_excel(writer, sheet_name="sektor vs XU100", index=False)
+    df_fiyat_out.to_excel(writer, sheet_name="fiyat 0-100", index=False)
     df_last.to_excel(writer, sheet_name="hisse konum 0-100", index=False)
     df_endeks_last.to_excel(writer, sheet_name="endeks konum 0-100", index=False)
 
