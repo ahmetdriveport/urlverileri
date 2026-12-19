@@ -66,13 +66,6 @@ def calc_last_konum_0_100(df_series: pd.DataFrame, col: str, latest_date: pd.Tim
     return round(float((val_today - min_val) / (max_val - min_val) * 100.0), 2)
 
 
-# 0. fiyat 0-100 (TL bazlı zaman serisi ölçekleme)
-df_fiyat_out = pd.DataFrame()
-df_fiyat_out["Tarih"] = pd.to_datetime(df_hisse["Tarih"], errors="coerce").dt.strftime("%d.%m.%Y")
-for c in df_hisse.columns:
-    if c != "Tarih":
-        df_fiyat_out[c] = scale_series_0_100(df_hisse[c])
-
 # 1. hisse vs xu100 (Hisse / XU100 * 10000 -> her hisse sütunu 0-100 ölçekli)
 df_xu100 = df_endeks[["Tarih", "XU100"]]
 df_merge = pd.merge(df_hisse, df_xu100, on="Tarih", how="inner")
@@ -207,7 +200,6 @@ with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
     df_kiyas_out.to_excel(writer, sheet_name="hisse vs xu100", index=False)
     df_sektor_kiyas_out.to_excel(writer, sheet_name="hisse vs sektor", index=False)
     df_sektorxu_out.to_excel(writer, sheet_name="sektor vs XU100", index=False)
-    df_fiyat_out.to_excel(writer, sheet_name="fiyat 0-100", index=False)
     df_last.to_excel(writer, sheet_name="hisse konum 0-100", index=False)
     df_endeks_last.to_excel(writer, sheet_name="endeks konum 0-100", index=False)
 
