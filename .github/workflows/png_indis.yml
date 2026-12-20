@@ -35,67 +35,68 @@ jobs:
             const { execSync } = require('child_process');
             const { owner, repo } = context.repo;
 
-            async function downloadLatestArtifact(workflowId, artifactName, outDir, required = true) {
-              const runs = await github.rest.actions.listWorkflowRuns({
-                owner,
-                repo,
-                workflow_id: workflowId,
-                status: 'completed',
-                conclusion: 'success',
-                per_page: 5
-              });
+            const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, {
+              owner,
+              repo,
+              per_page: 100
+            });
 
-              if (!runs.data.workflow_runs.length) {
+            async function downloadLatestArtifactByName(artifactName, outDir, required = true) {
+              try {
+                const target = artifacts
+                  .filter(a => a.name === artifactName && !a.expired)
+                  .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
+
+                if (!target) {
+                  if (!required) {
+                    console.log(`"${artifactName}" için geçerli artifact bulunamadı (opsiyonel atlandı).`);
+                    return false;
+                  }
+                  throw new Error(`"${artifactName}" artifact bulunamadı.`);
+                }
+
+                const download = await github.rest.actions.downloadArtifact({
+                  owner,
+                  repo,
+                  artifact_id: target.id,
+                  archive_format: 'zip'
+                });
+
+                fs.mkdirSync(outDir, { recursive: true });
+                const zipPath = path.join(outDir, `${artifactName}.zip`);
+
+                const res = await fetch(download.url);
+                if (!res.ok) {
+                  throw new Error(`"${artifactName}" zip indirilemedi: ${res.status} ${res.statusText}`);
+                }
+                const buffer = Buffer.from(await res.arrayBuffer());
+                fs.writeFileSync(zipPath, buffer);
+
+                execSync(`unzip -o "${zipPath}" -d "${outDir}"`, { stdio: 'inherit' });
+                fs.unlinkSync(zipPath);
+                console.log(`✅ "${artifactName}" indirildi (id=${target.id}, created_at=${target.created_at}).`);
+                return true;
+              } catch (err) {
                 if (!required) {
-                  console.log(`${workflowId} için başarılı run bulunamadı (opsiyonel atlandı).`);
+                  console.log(`⚠️ "${artifactName}" opsiyonel indirilemedi: ${err.message}`);
                   return false;
                 }
-                throw new Error(`${workflowId} için başarılı run bulunamadı.`);
+                throw err;
               }
-
-              const runId = runs.data.workflow_runs[0].id;
-              const artifacts = await github.rest.actions.listWorkflowRunArtifacts({
-                owner,
-                repo,
-                run_id: runId
-              });
-
-              const target = artifacts.data.artifacts.find(a => a.name === artifactName);
-              if (!target) {
-                if (!required) {
-                  console.log(`Run ${runId} (${workflowId}) içinde "${artifactName}" bulunamadı (opsiyonel atlandı).`);
-                  return false;
-                }
-                throw new Error(`Run ${runId} (${workflowId}) içinde "${artifactName}" artifact bulunamadı.`);
-              }
-
-              const download = await github.rest.actions.downloadArtifact({
-                owner,
-                repo,
-                artifact_id: target.id,
-                archive_format: 'zip'
-              });
-
-              fs.mkdirSync(outDir, { recursive: true });
-              const zipPath = path.join(outDir, `${artifactName}.zip`);
-
-              const res = await fetch(download.url);
-              if (!res.ok) {
-                throw new Error(`"${artifactName}" zip indirilemedi: ${res.status} ${res.statusText}`);
-              }
-              const arrayBuffer = await res.arrayBuffer();
-              fs.writeFileSync(zipPath, Buffer.from(arrayBuffer));
-
-              execSync(`unzip -o "${zipPath}" -d "${outDir}"`, { stdio: 'inherit' });
-              fs.unlinkSync(zipPath);
-              return true;
             }
 
-            await downloadLatestArtifact('main.yml', 'main-indis-fiyat-results', 'downloaded_artifacts/main-indis-fiyat-results');
-            await downloadLatestArtifact('main.yml', 'indis-indicators-results', 'downloaded_artifacts/indis-indicators-results');
+            await downloadLatestArtifactByName(
+              'main-indis-fiyat-results',
+              'downloaded_artifacts/main-indis-fiyat-results',
+              true
+            );
+            await downloadLatestArtifactByName(
+              'indis-indicators-results',
+              'downloaded_artifacts/indis-indicators-results',
+              true
+            );
 
-            const hasEndeksKiyas = await downloadLatestArtifact(
-              'endeks-kiyas.yml',
+            const hasEndeksKiyas = await downloadLatestArtifactByName(
               'endeks-kiyas-results',
               'downloaded_artifacts/endeks-kiyas-results',
               false
@@ -103,7 +104,7 @@ jobs:
 
             if (!hasEndeksKiyas) {
               console.log('endeks-kiyas-results bulunamadı; sektorpazar ve endeks_kiyas.py fallback deneniyor...');
-              await downloadLatestArtifact('sektorpazar.yml', 'sektorpazar-excel', 'sektorpazar_in', false);
+              await downloadLatestArtifactByName('sektorpazar-excel', 'sektorpazar_in', false);
               if (fs.existsSync('downloaded_artifacts/main-indis-fiyat-results/main_indis_fiyat.xlsx')) {
                 execSync('cp downloaded_artifacts/main-indis-fiyat-results/main_indis_fiyat.xlsx main_indis_fiyat.xlsx', { stdio: 'inherit' });
               }
