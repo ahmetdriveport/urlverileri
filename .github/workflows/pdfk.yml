@@ -1,9 +1,11 @@
 name: pdfk-all
 
 on:
-  schedule:
-    - cron: "07 10 * * 1-5"
   workflow_dispatch:
+
+concurrency:
+  group: pdfk-all-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   run-scripts:
