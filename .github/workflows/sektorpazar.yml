@@ -1,8 +1,6 @@
 name: sektorpazar
 
 on:
-  schedule:
-    - cron: '13 9 * *  1-5'
   workflow_dispatch:
 
 jobs:
