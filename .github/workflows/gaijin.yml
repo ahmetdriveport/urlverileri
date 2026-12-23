@@ -1,8 +1,6 @@
 name: gaijin
 
 on:
-  schedule:
-    - cron: "08 10 * * 1-5"
   workflow_dispatch:
 
 jobs:
