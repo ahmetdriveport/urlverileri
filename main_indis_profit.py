@@ -1,5 +1,32 @@
-import pandas as pd
 import numpy as np
+import pandas as pd
+from openpyxl.utils import get_column_letter
+
+
+def parse_sayi(val):
+    if val is None or pd.isna(val):
+        return np.nan
+    if isinstance(val, (int, float, np.number)):
+        return float(val)
+
+    txt = str(val).strip()
+    if not txt or txt.lower() in {"nan", "none"}:
+        return np.nan
+
+    if "," in txt and "." in txt:
+        if txt.rfind(",") > txt.rfind("."):
+            txt = txt.replace(".", "").replace(",", ".")
+        else:
+            txt = txt.replace(",", "")
+    elif "," in txt:
+        txt = txt.replace(",", ".")
+    elif txt.count(".") > 1:
+        txt = txt.replace(".", "")
+
+    try:
+        return float(txt)
+    except Exception:
+        return np.nan
 
 
 def find_nearest_open(series, target_date):
@@ -8,45 +35,61 @@ def find_nearest_open(series, target_date):
 
 
 def safe_div(a, b):
-    return np.nan if b is None or pd.isna(b) or b == 0 else (a / b - 1) * 100
+    if a is None or b is None or pd.isna(a) or pd.isna(b) or b == 0:
+        return np.nan
+    return (a / b - 1) * 100
 
 
 def compute_returns(df, col, today, today_str):
-    s = df.set_index("Tarih")[col].astype(float).sort_index()
-    if today not in s.index or pd.isna(s.loc[today]):
-        return [today_str, col, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan]
+    s = df.set_index("Tarih")[col].sort_index()
+    if s.index.has_duplicates:
+        s = s[~s.index.duplicated(keep="last")]
 
-    fiyat_today = s.loc[today]
+    if today not in s.index or pd.isna(s.loc[today]):
+        return [today_str, col] + [np.nan] * 9
+
+    fiyat_today = float(s.loc[today])
     pos = s.index.get_loc(today)
     if isinstance(pos, slice):
         pos = pos.stop - 1
 
     daily = safe_div(fiyat_today, s.iloc[pos - 1]) if pos > 0 else np.nan
-    w = find_nearest_open(s, today - pd.DateOffset(weeks=1))
-    weekly = safe_div(fiyat_today, s.loc[w]) if w is not None else np.nan
-    m = find_nearest_open(s, today - pd.DateOffset(months=1))
-    monthly = safe_div(fiyat_today, s.loc[m]) if m is not None else np.nan
-    sm = find_nearest_open(s, today - pd.DateOffset(months=6))
-    semi = safe_div(fiyat_today, s.loc[sm]) if sm is not None else np.nan
-    y = find_nearest_open(s, today - pd.DateOffset(years=1))
-    yearly = safe_div(fiyat_today, s.loc[y]) if y is not None else np.nan
+
+    for label, offset in [
+        ("weekly", pd.DateOffset(weeks=1)),
+        ("monthly", pd.DateOffset(months=1)),
+        ("semi", pd.DateOffset(months=6)),
+        ("yearly", pd.DateOffset(years=1)),
+    ]:
+        dt = find_nearest_open(s, today - offset)
+        val = safe_div(fiyat_today, s.loc[dt]) if dt is not None else np.nan
+        if label == "weekly":
+            weekly = val
+        elif label == "monthly":
+            monthly = val
+        elif label == "semi":
+            semi = val
+        else:
+            yearly = val
 
     year_start = today - pd.DateOffset(years=1)
     mask = (s.index >= year_start) & (s.index <= today)
-    if mask.sum() == 0:
+    sub = s.loc[mask].dropna()
+    if sub.empty:
         year_low, year_high, max_gain_loss = np.nan, np.nan, np.nan
     else:
-        year_low = s.loc[mask].min()
-        year_high = s.loc[mask].max()
-        low_date = s.loc[mask].idxmin()
-        high_date = s.loc[mask].idxmax()
-        max_gain_loss = (
-            np.nan
-            if pd.isna(year_low) or pd.isna(year_high) or year_low == 0
-            else (year_high / year_low - 1) * 100
-            if low_date < high_date
-            else (year_low / year_high - 1) * 100
-        )
+        year_low = float(sub.min())
+        year_high = float(sub.max())
+        low_date = sub.idxmin()
+        high_date = sub.idxmax()
+        if year_low == 0 or year_high == 0:
+            max_gain_loss = np.nan
+        else:
+            max_gain_loss = (
+                (year_high / year_low - 1) * 100
+                if low_date < high_date
+                else (year_low / year_high - 1) * 100
+            )
 
     return [
         today_str,
@@ -67,19 +110,11 @@ def main():
     try:
         df = pd.read_excel("main_indis_fiyat.xlsx", sheet_name="Kapanış")
         if "Tarih" not in df.columns:
-            first_col = df.columns[0]
-            df = df.rename(columns={first_col: "Tarih"})
+            df = df.rename(columns={df.columns[0]: "Tarih"})
 
         for col in df.columns:
             if col != "Tarih":
-                df[col] = (
-                    df[col]
-                    .astype(str)
-                    .str.replace(".", "", regex=False)
-                    .str.replace(",", ".", regex=False)
-                    .replace({"": None, "nan": None, "None": None})
-                )
-                df[col] = pd.to_numeric(df[col], errors="coerce")
+                df[col] = df[col].map(parse_sayi)
 
         df["Tarih"] = pd.to_datetime(df["Tarih"], dayfirst=True, errors="coerce")
         df = df.dropna(subset=["Tarih"]).sort_values("Tarih")
@@ -89,33 +124,49 @@ def main():
         today = df["Tarih"].max()
         today_str = today.strftime("%d.%m.%Y")
 
+        columns = [
+            "Tarih",
+            "Hisse Kodu",
+            "Fiyat",
+            "Günlük%",
+            "Haftalık%",
+            "Aylık%",
+            "6 Aylık%",
+            "Yıllık%",
+            "Yıl Düşük",
+            "Yıl Yüksek",
+            "Max Kar/Zarar",
+        ]
         results = {
             col: compute_returns(df, col, today, today_str)
             for col in df.columns
             if col != "Tarih"
         }
-        returns_table = pd.DataFrame.from_dict(
-            results,
-            orient="index",
-            columns=[
-                "Tarih",
-                "Hisse Kodu",
-                "Fiyat",
-                "Günlük%",
-                "Haftalık%",
-                "Aylık%",
-                "6 Aylık%",
-                "Yıllık%",
-                "Yıl Düşük",
-                "Yıl Yüksek",
-                "Max Kar/Zarar",
-            ],
-        )
-        for c in returns_table.columns[2:]:
+        returns_table = pd.DataFrame.from_dict(results, orient="index", columns=columns)
+
+        for c in columns[2:]:
             returns_table[c] = pd.to_numeric(returns_table[c], errors="coerce").round(2)
 
         returns_table.reset_index(drop=True, inplace=True)
-        returns_table.to_excel("indis_profit.xlsx", index=False, engine="openpyxl")
+
+        with pd.ExcelWriter("indis_profit.xlsx", engine="openpyxl") as writer:
+            returns_table.to_excel(writer, index=False, sheet_name="Sheet1")
+            ws = writer.sheets["Sheet1"]
+            for idx, col in enumerate(columns, start=1):
+                letter = get_column_letter(idx)
+                if col in {"Fiyat", "Yıl Düşük", "Yıl Yüksek"}:
+                    fmt = "#,##0.00"
+                elif col in columns[3:]:
+                    fmt = "0.00"
+                else:
+                    fmt = None
+                if fmt:
+                    for row_idx in range(2, len(returns_table) + 2):
+                        cell = ws.cell(row=row_idx, column=idx)
+                        if cell.value is not None:
+                            cell.number_format = fmt
+                ws.column_dimensions[letter].width = max(len(col) + 4, 14)
+
         print("✅ indis_profit.xlsx yazıldı")
     except Exception as e:
         print(f"❌ indis_profit.xlsx yazılamadı: {e}")
