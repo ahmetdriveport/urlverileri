@@ -9,9 +9,9 @@ from tarih_ayar import secili_tarihleri_bul
 ZIP_URL = "https://www.borsaistanbul.com/datum/PayEndeksleri.zip"
 DATES_CSV = "data/dates.csv"
 CSV_MAP = {
-    "Kapanış": "endeks_kapanış.csv",
-    "Yüksek": "endeks_yüksek.csv",
-    "Düşük": "endeks_düşük.csv",
+    "Kapanış": "data/endeks_kapanış.csv",
+    "Yüksek": "data/endeks_yüksek.csv",
+    "Düşük": "data/endeks_düşük.csv",
 }
 OUT_XLSX = "main_indis_fiyat.xlsx"
 MAX_SATIR = 500
