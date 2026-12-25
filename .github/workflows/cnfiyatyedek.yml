@@ -1,37 +1,48 @@
-name: cnfiyat yedek manuel
+name: Main Indis Guncelle
 
 on:
-  workflow_dispatch:
+  schedule:
+    # Borsa Istanbul kapanis sonrasi (UTC+3 icin yaklasik 19:15 / 16:15 UTC)
+    - cron: "15 16 * * 1-5"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
 
 jobs:
-  run-fiatcnn-py:
+  update-main-indis:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
-      - name: Depoyu çek
+      - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Python kur
+      - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Bağımlılıkları yükle
+      - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install requests beautifulsoup4 pandas openpyxl pytz
+          pip install pandas requests openpyxl pytz
 
-      - name: fiatcnn.py çalıştır
+      - name: Run main_indis script
         env:
-          CI: "true"
-          MAIN: ${{ secrets.MAIN }}
-        run: python cnfiyatyedek.py
+          TZ: Europe/Istanbul
+        run: |
+          python main_indis.py
 
-      - name: Çıktı dosyasını artifact olarak yükle
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: fiatcnn-xlsx
-          path: fiatcnn.xlsx
-          if-no-files-found: ignore
+      - name: Commit and push updated files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --staged --quiet; then
+            echo "Degisiklik yok, commit atlandi."
+          else
+            git commit -m "chore: update main_indis CSVs and xlsx [skip ci]"
+            git push
+          fi
