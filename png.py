@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from PIL import Image
 
-BASE_OUT_DIR = Path("charts_450")
+BASE_OUT_DIR = Path("hisse-charts")
 FIYAT_EMA_OUT_DIR = BASE_OUT_DIR / "fiyat_ema_png"
 MACD_OUT_DIR = BASE_OUT_DIR / "macd_png"
 BOLLINGER_OUT_DIR = BASE_OUT_DIR / "bollinger_png"
