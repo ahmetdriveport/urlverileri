@@ -31,7 +31,7 @@ DATES_FILE = BASE_DIR / "data" / "dates.csv"
 CERT_PATH = BASE_DIR / "data" / "ti.crt"
 PIVOT_FILE = Path("pivot_gaijin.xlsx")
 
-BASE_OUT_DIR = Path("charts_450")
+BASE_OUT_DIR = Path("gaijin-charts")
 GAIJIN_OUT_DIR = BASE_OUT_DIR / "gaijin_png"
 GAIJIN_OUT_DIR.mkdir(parents=True, exist_ok=True)
 
