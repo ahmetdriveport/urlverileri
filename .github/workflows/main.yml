@@ -1,4 +1,4 @@
-name: "Main ana"
+name: "Main"
 on:
   workflow_dispatch:
   schedule:
