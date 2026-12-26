@@ -3,6 +3,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -292,5 +293,108 @@ def build_tasks() -> tuple[
 
     takip_endeksler = load_endeks_listesi(df_close_ltr, df_konum)
 
-    ema_dfs_ltr: dict[str, pd.DataFrame] = {}
-    macd_dfs
+    with pd.ExcelFile(ind_file) as xls_ind:
+        ind_sheets = set(xls_ind.sheet_names)
+
+        def _load_sheet(name: str) -> pd.DataFrame | None:
+            if name not in ind_sheets:
+                return None
+            df = pd.read_excel(xls_ind, sheet_name=name, index_col=0)
+            df.columns = df.columns.astype(str).str.strip()
+            return df.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+
+        ema_raw = {s: _load_sheet(s) for s in EMA_SHEETS}
+        macd_raw = {s: _load_sheet(s) for s in MACD_SHEETS}
+        bb_raw = {s: _load_sheet(s) for s in BB_SHEETS}
+        rsi_df = _load_sheet(RSI_SHEET)
+        diosc_df = _load_sheet(DIOSC_SHEET)
+
+    ema_tasks: list[tuple[str, pd.DataFrame]] = []
+    macd_tasks: list[tuple[str, pd.DataFrame]] = []
+    bb_tasks: list[tuple[str, pd.DataFrame]] = []
+    rsi_tasks: list[tuple[str, pd.DataFrame]] = []
+    diosc_tasks: list[tuple[str, pd.DataFrame]] = []
+    sektor_xu100_tasks: list[tuple[str, pd.DataFrame]] = []
+
+    for sym in takip_endeksler:
+        if sym in df_close_ltr.columns and all(
+            ema_raw[s] is not None and sym in ema_raw[s].columns for s in EMA_SHEETS
+        ):
+            df_e = pd.DataFrame(
+                {
+                    "Kapanış": clean_num(df_close_ltr[sym]),
+                    **{s: clean_num(ema_raw[s][sym]) for s in EMA_SHEETS},
+                }
+            ).dropna(how="all")
+            if not df_e.empty:
+                ema_tasks.append((sym, df_e))
+
+        if all(macd_raw[s] is not None and sym in macd_raw[s].columns for s in MACD_SHEETS):
+            df_m = pd.DataFrame({s: clean_num(macd_raw[s][sym]) for s in MACD_SHEETS}).dropna(
+                how="all"
+            )
+            if not df_m.empty:
+                macd_tasks.append((sym, df_m))
+
+        if sym in df_close_ltr.columns and all(
+            bb_raw[s] is not None and sym in bb_raw[s].columns for s in BB_SHEETS
+        ):
+            df_b = pd.DataFrame(
+                {
+                    "Kapanış": clean_num(df_close_ltr[sym]),
+                    **{s: clean_num(bb_raw[s][sym]) for s in BB_SHEETS},
+                }
+            ).dropna(how="all")
+            if not df_b.empty:
+                bb_tasks.append((sym, df_b))
+
+        if rsi_df is not None and sym in rsi_df.columns:
+            df_r = pd.DataFrame({"RSI": clean_num(rsi_df[sym])}).dropna(how="all")
+            if not df_r.empty:
+                rsi_tasks.append((sym, df_r))
+
+        if diosc_df is not None and sym in diosc_df.columns:
+            df_d = pd.DataFrame({"DIOSC": clean_num(diosc_df[sym])}).dropna(how="all")
+            if not df_d.empty:
+                diosc_tasks.append((sym, df_d))
+
+        if df_sxu_ltr is not None and sym in df_sxu_ltr.columns:
+            df_s = pd.DataFrame({"deger": clean_num(df_sxu_ltr[sym])}).dropna(how="all")
+            if not df_s.empty:
+                sektor_xu100_tasks.append((sym, df_s))
+
+    return ema_tasks, macd_tasks, bb_tasks, rsi_tasks, diosc_tasks, sektor_xu100_tasks, df_konum
+
+
+def main() -> None:
+    ema_tasks, macd_tasks, bb_tasks, rsi_tasks, diosc_tasks, sektor_xu100_tasks, _ = build_tasks()
+
+    counts = {
+        "ema": len(ema_tasks),
+        "macd": len(macd_tasks),
+        "bb": len(bb_tasks),
+        "rsi": len(rsi_tasks),
+        "diosc": len(diosc_tasks),
+        "sektor_xu100": len(sektor_xu100_tasks),
+    }
+    print("png_indis görev sayıları:", counts)
+    if sum(counts.values()) == 0:
+        raise RuntimeError("0 PNG görevi üretildi; sayfa veya sütun adlarını kontrol et.")
+
+    with ProcessPoolExecutor() as ex:
+        if ema_tasks:
+            list(ex.map(render_price_ema, ema_tasks))
+        if macd_tasks:
+            list(ex.map(render_macd, macd_tasks))
+        if bb_tasks:
+            list(ex.map(render_bollinger, bb_tasks))
+        if rsi_tasks:
+            list(ex.map(render_rsi, rsi_tasks))
+        if diosc_tasks:
+            list(ex.map(render_diosc, diosc_tasks))
+        if sektor_xu100_tasks:
+            list(ex.map(render_sektor_vs_xu100, sektor_xu100_tasks))
+
+
+if __name__ == "__main__":
+    main()
