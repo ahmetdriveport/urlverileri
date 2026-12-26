@@ -16,10 +16,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: indis-pipeline-results
+          name: endeks
+          path: endeks.xlsx
           retention-days: 6
           if-no-files-found: ignore
-          path: |
-            main_indis_fiyat.xlsx
-            indis_indicators.xlsx
-            indis_profit.xlsx
