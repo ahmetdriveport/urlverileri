@@ -164,6 +164,7 @@ jobs:
 
       - name: Run png_indis.py
         run: |
+          rm -rf endeks-charts charts_endeks_450
           python png_indis.py
           echo "--- png_indis.py sonrasi endeks-charts PNG sayisi ---"
           find endeks-charts -type f -name "*.png" 2>/dev/null | wc -l || echo 0
@@ -172,7 +173,15 @@ jobs:
         run: |
           rm -rf /tmp/endeks-charts-publish
           mkdir -p /tmp/endeks-charts-publish
-          cp -r endeks-charts/. /tmp/endeks-charts-publish/
+
+          if [ ! -d "endeks-charts" ]; then
+            echo "❌ endeks-charts klasoru yok."
+            exit 1
+          fi
+
+          cp -a endeks-charts/. /tmp/endeks-charts-publish/
+          echo "--- /tmp/endeks-charts-publish icerigi ---"
+          find /tmp/endeks-charts-publish -maxdepth 2 -type d
 
           png_count=$(find /tmp/endeks-charts-publish -type f -name "*.png" | wc -l)
           echo "Kopyalanan toplam endeks PNG: ${png_count}"
@@ -197,7 +206,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: endeks-charts-png-results
-          path: endeks-charts/**/*.png
+          path: endeks-charts
           retention-days: 6
           if-no-files-found: ignore
 
@@ -215,7 +224,13 @@ jobs:
         run: |
           rm -rf /tmp/hisse-charts-publish
           mkdir -p /tmp/hisse-charts-publish
-          cp -r hisse-charts/. /tmp/hisse-charts-publish/
+
+          if [ ! -d "hisse-charts" ]; then
+            echo "❌ hisse-charts klasoru yok."
+            exit 1
+          fi
+
+          cp -a hisse-charts/. /tmp/hisse-charts-publish/
           echo "--- /tmp/hisse-charts-publish icerigi ---"
           find /tmp/hisse-charts-publish -maxdepth 2 -type d
 
@@ -266,7 +281,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: hisse-charts-results
-          path: hisse-charts/**/*.png
+          path: hisse-charts
           retention-days: 6
           if-no-files-found: ignore
 
@@ -281,7 +296,7 @@ jobs:
 
       - name: Trigger private repo workflow
         run: |
-          curl -X POST \
+          curl -sfL -X POST \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${{ secrets.PRIVATE_REPO_TOKEN }}" \
             https://api.github.com/repos/ahmt-ay/urlveri-drive/dispatches \
