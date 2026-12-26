@@ -164,7 +164,7 @@ jobs:
 
       - name: Run png_indis.py
         run: |
-          rm -rf endeks-charts charts_endeks_450
+          rm -rf endeks-charts
           python png_indis.py
           echo "--- png_indis.py sonrasi endeks-charts PNG sayisi ---"
           find endeks-charts -type f -name "*.png" 2>/dev/null | wc -l || echo 0
