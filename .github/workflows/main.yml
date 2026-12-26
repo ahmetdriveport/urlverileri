@@ -162,6 +162,45 @@ jobs:
           retention-days: 6
           if-no-files-found: ignore
 
+      - name: Run png_indis.py
+        run: |
+          python png_indis.py
+          echo "--- png_indis.py sonrasi endeks-charts PNG sayisi ---"
+          find endeks-charts -type f -name "*.png" 2>/dev/null | wc -l || echo 0
+
+      - name: Push endeks PNG charts to endeks-charts branch
+        run: |
+          rm -rf /tmp/endeks-charts-publish
+          mkdir -p /tmp/endeks-charts-publish
+          cp -r endeks-charts/. /tmp/endeks-charts-publish/
+
+          png_count=$(find /tmp/endeks-charts-publish -type f -name "*.png" | wc -l)
+          echo "Kopyalanan toplam endeks PNG: ${png_count}"
+          if [ "$png_count" -eq 0 ]; then
+            echo "❌ /tmp/endeks-charts-publish icinde hic PNG bulunamadi. png_indis.py veya girdi dosyalarini kontrol et."
+            exit 1
+          fi
+
+          cd /tmp/endeks-charts-publish
+          git init -q
+          git checkout -b endeks-charts
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "Update endeks PNG charts"
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git push -f origin endeks-charts
+
+      - name: Upload Endeks Charts PNG Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: endeks-charts-png-results
+          path: endeks-charts/**/*.png
+          retention-days: 6
+          if-no-files-found: ignore
+
       - name: Run png.py
         run: |
           python png.py
