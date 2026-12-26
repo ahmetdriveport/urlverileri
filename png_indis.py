@@ -1,400 +1,104 @@
 #!/usr/bin/env python3
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-
-import matplotlib
-
-matplotlib.use("Agg")
+import matplotlib; matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 from PIL import Image
 
-BASE_OUT_DIR = Path("endeks-charts")
-FIYAT_EMA_OUT_DIR = BASE_OUT_DIR / "fiyat_ema_png"
-MACD_OUT_DIR = BASE_OUT_DIR / "macd_png"
-BOLLINGER_OUT_DIR = BASE_OUT_DIR / "bollinger_png"
-RSI_OUT_DIR = BASE_OUT_DIR / "rsi_png"
-DIOSC_OUT_DIR = BASE_OUT_DIR / "diosc_png"
-SEKTOR_VS_XU100_OUT_DIR = BASE_OUT_DIR / "sektor_vs_xu100_png"
-
-for out_dir in [
-    FIYAT_EMA_OUT_DIR,
-    MACD_OUT_DIR,
-    BOLLINGER_OUT_DIR,
-    RSI_OUT_DIR,
-    DIOSC_OUT_DIR,
-    SEKTOR_VS_XU100_OUT_DIR,
-]:
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-PRICE_SHEET = "Kapanış"
-EMA_SHEETS = ["EMA_23", "EMA_50", "EMA_100"]
-MACD_SHEETS = ["MACD", "Sinyal", "Histogram"]
-BB_SHEETS = ["BB_Ust", "BB_Orta", "BB_Alt"]
-RSI_SHEET = "RSI"
-DIOSC_SHEET = "DIOSC"
-SEKTOR_VS_XU100_SHEET = "sektor vs XU100"
-ENDEKS_KONUM_SHEET = "endeks konum 0-100"
+OUT = Path("endeks-charts")
+DIRS = {k: OUT / f"{k}_png" for k in ("fiyat_ema", "macd", "bollinger", "rsi", "diosc", "sektor_vs_xu100")}
+for d in DIRS.values(): d.mkdir(parents=True, exist_ok=True)
 MAX_BARS = 450
 
+def resolve(name: str, art: str) -> Path:
+    for p in (Path(name), Path("inputs") / name, Path("downloaded_artifacts") / art / name, Path(art) / name):
+        if p.exists(): return p
+    raise FileNotFoundError(name)
 
-def resolve_input_file(filename: str, artifact_dir: str | None = None) -> Path:
-    candidates = [
-        Path(filename),
-        Path("inputs") / filename,
-    ]
-    if artifact_dir:
-        candidates.append(Path("downloaded_artifacts") / artifact_dir / filename)
-        candidates.append(Path(artifact_dir) / filename)
+def num(s: pd.Series) -> pd.Series:
+    if s.dtype == object:
+        s = s.astype(str).str.strip().str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+    return pd.to_numeric(s, errors="coerce")
 
-    for p in candidates:
-        if p.exists():
-            return p
-    raise FileNotFoundError(f"'{filename}' bulunamadı. Kontrol edilen yollar: {candidates}")
+def save_png(fig, path: Path) -> None:
+    fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
+    fig.savefig(path, dpi=100); plt.close(fig)
+    with Image.open(path) as im:
+        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(path, optimize=True)
 
-
-def clean_num(series: pd.Series) -> pd.Series:
-    if series.dtype == object:
-        s = (
-            series.astype(str)
-            .str.strip()
-            .str.replace(".", "", regex=False)
-            .str.replace(",", ".", regex=False)
-        )
-        return pd.to_numeric(s, errors="coerce")
-    return pd.to_numeric(series, errors="coerce")
-
-
-def load_endeks_listesi(df_close: pd.DataFrame, df_konum: pd.DataFrame | None = None) -> list[str]:
-    """Önce 'endeks konum 0-100' sayfasındaki Endeks Kodu listesini alır, yoksa Kapanış sütunlarını kullanır."""
-    endeksler: list[str] = []
-    seen: set[str] = set()
-
-    if df_konum is not None and "Endeks Kodu" in df_konum.columns:
-        for val in df_konum["Endeks Kodu"].dropna().tolist():
-            sym = str(val).strip()
-            if sym and sym not in seen:
-                seen.add(sym)
-                endeksler.append(sym)
-
-    for col in df_close.columns:
-        sym = str(col).strip()
-        if sym and sym != "Tarih" and sym not in seen:
-            seen.add(sym)
-            endeksler.append(sym)
-
-    return endeksler
-
-
-def render_price_ema(task: tuple[str, pd.DataFrame]) -> str:
-    symbol, df = task
+def render(job: tuple[str, str, pd.DataFrame]) -> None:
+    kind, sym, df = job
     fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
-    fig.patch.set_facecolor("#FFFFFF")
-    ax.set_facecolor("#FFFFFF")
-
+    fig.patch.set_facecolor("#fff"); ax.set_facecolor("#fff")
     x = range(len(df))
-    ax.plot(x, df["EMA_100"], color="#D32F2F", linewidth=0.75, alpha=0.85)
-    ax.plot(x, df["EMA_50"], color="#2E7D32", linewidth=0.75, alpha=0.85)
-    ax.plot(x, df["EMA_23"], color="#7B1FA2", linewidth=0.70, alpha=0.85)
-    ax.plot(x, df["Kapanış"], color="#000000", linewidth=1.25)
+    if kind == "fiyat_ema":
+        for c, col, lw in (("#D32F2F","EMA_100",.75),("#2E7D32","EMA_50",.75),("#7B1FA2","EMA_23",.7),("#000","Kapanış",1.25)):
+            ax.plot(x, df[col], color=c, lw=lw, alpha=.85 if col!="Kapanış" else 1)
+    elif kind == "macd":
+        h = df["Histogram"].fillna(0)
+        ax.bar(x, h, color=["#66BB6A" if v >= 0 else "#EF9A9A" for v in h], width=.8, alpha=.75)
+        ax.axhline(0, color="#757575", lw=.65)
+        ax.plot(x, df["MACD"], color="#1565C0", lw=1); ax.plot(x, df["Sinyal"], color="#D32F2F", lw=.9)
+    elif kind == "bollinger":
+        for c, col, lw in (("#1565C0","BB_Ust",.75),("#1565C0","BB_Alt",.75),("#D32F2F","BB_Orta",.75),("#000","Kapanış",1.25)):
+            ax.plot(x, df[col], color=c, lw=lw, alpha=.85 if col!="Kapanış" else 1)
+    elif kind == "rsi":
+        ax.axhspan(30, 50, fc="#FCE4EC", alpha=.95); ax.axhspan(50, 70, fc="#E8F5E9", alpha=.95)
+        for y, ls in ((30,"--"),(50,"-"),(70,"--")): ax.axhline(y, color="#9E9E9E", lw=.5, ls=ls)
+        ax.plot(x, df["RSI"], color="#7B1FA2", lw=1.15); ax.set_ylim(0, 100)
+    elif kind == "diosc":
+        v = df["DIOSC"].fillna(0)
+        ax.bar(x, v, color=["#2E7D32" if i >= 0 else "#D32F2F" for i in v], width=.8, alpha=.85)
+        ax.axhline(0, color="#757575", lw=.75)
+    elif kind == "sektor_vs_xu100":
+        for y0, y1, fc in ((0,25,"#FCE4EC"),(25,50,"#E3F2FD"),(50,75,"#FCE4EC"),(75,100,"#E3F2FD")):
+            ax.axhspan(y0, y1, fc=fc, alpha=.95)
+        for y, ls in ((25,"--"),(50,"-"),(75,"--")): ax.axhline(y, color="#757575", lw=.5, ls=ls)
+        ax.plot(x, df["deger"], color="#000", lw=1.15); ax.set_ylim(0, 100)
+    ax.axis("off"); ax.margins(x=.01, y=.06 if kind in ("fiyat_ema","bollinger") else (0 if kind in ("rsi","sektor_vs_xu100") else .08))
+    save_png(fig, DIRS[kind] / f"{sym}.png")
 
-    ax.axis("off")
-    ax.margins(x=0.01, y=0.06)
-    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
-
-    out_path = FIYAT_EMA_OUT_DIR / f"{symbol}.png"
-    fig.savefig(out_path, dpi=100)
-    plt.close(fig)
-
-    with Image.open(out_path) as im:
-        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
-
-    return symbol
-
-
-def render_macd(task: tuple[str, pd.DataFrame]) -> str:
-    symbol, df = task
-    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
-    fig.patch.set_facecolor("#FFFFFF")
-    ax.set_facecolor("#FFFFFF")
-
-    x = range(len(df))
-    hist = df["Histogram"].fillna(0)
-    bar_colors = ["#66BB6A" if v >= 0 else "#EF9A9A" for v in hist]
-
-    ax.bar(x, hist, color=bar_colors, width=0.8, alpha=0.75, zorder=1)
-    ax.axhline(0, color="#757575", linewidth=0.65, alpha=0.85, zorder=2)
-    ax.plot(x, df["MACD"], color="#1565C0", linewidth=1.0, zorder=3)
-    ax.plot(x, df["Sinyal"], color="#D32F2F", linewidth=0.9, zorder=4)
-
-    ax.axis("off")
-    ax.margins(x=0.01, y=0.08)
-    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
-
-    out_path = MACD_OUT_DIR / f"{symbol}.png"
-    fig.savefig(out_path, dpi=100)
-    plt.close(fig)
-
-    with Image.open(out_path) as im:
-        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
-
-    return symbol
-
-
-def render_bollinger(task: tuple[str, pd.DataFrame]) -> str:
-    symbol, df = task
-    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
-    fig.patch.set_facecolor("#FFFFFF")
-    ax.set_facecolor("#FFFFFF")
-
-    x = range(len(df))
-    ax.plot(x, df["BB_Ust"], color="#1565C0", linewidth=0.75, alpha=0.85)
-    ax.plot(x, df["BB_Alt"], color="#1565C0", linewidth=0.75, alpha=0.85)
-    ax.plot(x, df["BB_Orta"], color="#D32F2F", linewidth=0.75, alpha=0.85)
-    ax.plot(x, df["Kapanış"], color="#000000", linewidth=1.25)
-
-    ax.axis("off")
-    ax.margins(x=0.01, y=0.06)
-    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
-
-    out_path = BOLLINGER_OUT_DIR / f"{symbol}.png"
-    fig.savefig(out_path, dpi=100)
-    plt.close(fig)
-
-    with Image.open(out_path) as im:
-        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
-
-    return symbol
-
-
-def render_rsi(task: tuple[str, pd.DataFrame]) -> str:
-    symbol, df = task
-    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
-    fig.patch.set_facecolor("#FFFFFF")
-    ax.set_facecolor("#FFFFFF")
-
-    ax.axhspan(30, 50, facecolor="#FCE4EC", alpha=0.95, zorder=1)
-    ax.axhspan(50, 70, facecolor="#E8F5E9", alpha=0.95, zorder=1)
-
-    ax.axhline(30, color="#E57373", linewidth=0.5, linestyle="--", alpha=0.7, zorder=2)
-    ax.axhline(50, color="#9E9E9E", linewidth=0.55, alpha=0.75, zorder=2)
-    ax.axhline(70, color="#81C784", linewidth=0.5, linestyle="--", alpha=0.7, zorder=2)
-
-    x = range(len(df))
-    ax.plot(x, df["RSI"], color="#7B1FA2", linewidth=1.15, zorder=3)
-
-    ax.set_ylim(0, 100)
-    ax.axis("off")
-    ax.margins(x=0.01, y=0)
-    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
-
-    out_path = RSI_OUT_DIR / f"{symbol}.png"
-    fig.savefig(out_path, dpi=100)
-    plt.close(fig)
-
-    with Image.open(out_path) as im:
-        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
-
-    return symbol
-
-
-def render_diosc(task: tuple[str, pd.DataFrame]) -> str:
-    symbol, df = task
-    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
-    fig.patch.set_facecolor("#FFFFFF")
-    ax.set_facecolor("#FFFFFF")
-
-    x = range(len(df))
-    vals = df["DIOSC"].fillna(0)
-    bar_colors = ["#2E7D32" if v >= 0 else "#D32F2F" for v in vals]
-
-    ax.bar(x, vals, color=bar_colors, width=0.8, alpha=0.85, zorder=1)
-    ax.axhline(0, color="#757575", linewidth=0.75, alpha=0.9, zorder=2)
-
-    ax.axis("off")
-    ax.margins(x=0.01, y=0.08)
-    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
-
-    out_path = DIOSC_OUT_DIR / f"{symbol}.png"
-    fig.savefig(out_path, dpi=100)
-    plt.close(fig)
-
-    with Image.open(out_path) as im:
-        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
-
-    return symbol
-
-
-def render_sektor_vs_xu100(task: tuple[str, pd.DataFrame]) -> str:
-    symbol, df = task
-    values = df["deger"]
-
-    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
-    fig.patch.set_facecolor("#FFFFFF")
-    ax.set_facecolor("#FFFFFF")
-
-    ax.axhspan(0, 25, facecolor="#FCE4EC", alpha=0.95, zorder=1)
-    ax.axhspan(25, 50, facecolor="#E3F2FD", alpha=0.95, zorder=1)
-    ax.axhspan(50, 75, facecolor="#FCE4EC", alpha=0.95, zorder=1)
-    ax.axhspan(75, 100, facecolor="#E3F2FD", alpha=0.95, zorder=1)
-
-    ax.axhline(25, color="#9E9E9E", linewidth=0.45, linestyle="--", alpha=0.65, zorder=2)
-    ax.axhline(50, color="#757575", linewidth=0.55, alpha=0.75, zorder=2)
-    ax.axhline(75, color="#9E9E9E", linewidth=0.45, linestyle="--", alpha=0.65, zorder=2)
-
-    x = range(len(values))
-    ax.plot(x, values, color="#000000", linewidth=1.15, zorder=3)
-
-    ax.set_ylim(0, 100)
-    ax.axis("off")
-    ax.margins(x=0.01, y=0)
-    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
-
-    out_path = SEKTOR_VS_XU100_OUT_DIR / f"{symbol}.png"
-    fig.savefig(out_path, dpi=100)
-    plt.close(fig)
-
-    with Image.open(out_path) as im:
-        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
-
-    return symbol
-
-
-def build_tasks() -> tuple[
-    list[tuple[str, pd.DataFrame]],
-    list[tuple[str, pd.DataFrame]],
-    list[tuple[str, pd.DataFrame]],
-    list[tuple[str, pd.DataFrame]],
-    list[tuple[str, pd.DataFrame]],
-    list[tuple[str, pd.DataFrame]],
-    pd.DataFrame | None,
-]:
-    fiyat_file = resolve_input_file("main_indis_fiyat.xlsx", "main-indis-fiyat-results")
-    ind_file = resolve_input_file("indis_indicators.xlsx", "indis-indicators-results")
-
-    df_close = pd.read_excel(fiyat_file, sheet_name=PRICE_SHEET, index_col=0)
-    df_close.columns = df_close.columns.astype(str).str.strip()
-    df_close_ltr = df_close.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
-
-    df_konum: pd.DataFrame | None = None
-    df_sxu_ltr: pd.DataFrame | None = None
-    try:
-        ek_file = resolve_input_file("endeks_kiyas.xlsx", "endeks-kiyas-results")
-        with pd.ExcelFile(ek_file) as xls_ek:
-            ek_sheets = set(xls_ek.sheet_names)
-            if ENDEKS_KONUM_SHEET in ek_sheets:
-                df_konum = pd.read_excel(xls_ek, sheet_name=ENDEKS_KONUM_SHEET)
-            if SEKTOR_VS_XU100_SHEET in ek_sheets:
-                df_sxu = pd.read_excel(xls_ek, sheet_name=SEKTOR_VS_XU100_SHEET, index_col=0)
-                df_sxu.columns = df_sxu.columns.astype(str).str.strip()
-                df_sxu_ltr = df_sxu.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
-    except FileNotFoundError:
-        print("⚠️ 'endeks_kiyas.xlsx' bulunamadı; sektor vs XU100 PNG'leri ve konum verisi atlandı.")
-
-    takip_endeksler = load_endeks_listesi(df_close_ltr, df_konum)
-
-    with pd.ExcelFile(ind_file) as xls_ind:
-        ind_sheets = set(xls_ind.sheet_names)
-
-        def _load_sheet(name: str) -> pd.DataFrame | None:
-            if name not in ind_sheets:
-                return None
-            df = pd.read_excel(xls_ind, sheet_name=name, index_col=0)
-            df.columns = df.columns.astype(str).str.strip()
-            return df.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
-
-        ema_raw = {s: _load_sheet(s) for s in EMA_SHEETS}
-        macd_raw = {s: _load_sheet(s) for s in MACD_SHEETS}
-        bb_raw = {s: _load_sheet(s) for s in BB_SHEETS}
-        rsi_df = _load_sheet(RSI_SHEET)
-        diosc_df = _load_sheet(DIOSC_SHEET)
-
-    ema_tasks: list[tuple[str, pd.DataFrame]] = []
-    macd_tasks: list[tuple[str, pd.DataFrame]] = []
-    bb_tasks: list[tuple[str, pd.DataFrame]] = []
-    rsi_tasks: list[tuple[str, pd.DataFrame]] = []
-    diosc_tasks: list[tuple[str, pd.DataFrame]] = []
-    sektor_xu100_tasks: list[tuple[str, pd.DataFrame]] = []
-
-    for sym in takip_endeksler:
-        if sym in df_close_ltr.columns and all(
-            ema_raw[s] is not None and sym in ema_raw[s].columns for s in EMA_SHEETS
-        ):
-            df_e = pd.DataFrame(
-                {
-                    "Kapanış": clean_num(df_close_ltr[sym]),
-                    **{s: clean_num(ema_raw[s][sym]) for s in EMA_SHEETS},
-                }
-            ).dropna(how="all")
-            if not df_e.empty:
-                ema_tasks.append((sym, df_e))
-
-        if all(macd_raw[s] is not None and sym in macd_raw[s].columns for s in MACD_SHEETS):
-            df_m = pd.DataFrame({s: clean_num(macd_raw[s][sym]) for s in MACD_SHEETS}).dropna(
-                how="all"
-            )
-            if not df_m.empty:
-                macd_tasks.append((sym, df_m))
-
-        if sym in df_close_ltr.columns and all(
-            bb_raw[s] is not None and sym in bb_raw[s].columns for s in BB_SHEETS
-        ):
-            df_b = pd.DataFrame(
-                {
-                    "Kapanış": clean_num(df_close_ltr[sym]),
-                    **{s: clean_num(bb_raw[s][sym]) for s in BB_SHEETS},
-                }
-            ).dropna(how="all")
-            if not df_b.empty:
-                bb_tasks.append((sym, df_b))
-
-        if rsi_df is not None and sym in rsi_df.columns:
-            df_r = pd.DataFrame({"RSI": clean_num(rsi_df[sym])}).dropna(how="all")
-            if not df_r.empty:
-                rsi_tasks.append((sym, df_r))
-
-        if diosc_df is not None and sym in diosc_df.columns:
-            df_d = pd.DataFrame({"DIOSC": clean_num(diosc_df[sym])}).dropna(how="all")
-            if not df_d.empty:
-                diosc_tasks.append((sym, df_d))
-
-        if df_sxu_ltr is not None and sym in df_sxu_ltr.columns:
-            df_s = pd.DataFrame({"deger": clean_num(df_sxu_ltr[sym])}).dropna(how="all")
-            if not df_s.empty:
-                sektor_xu100_tasks.append((sym, df_s))
-
-    return ema_tasks, macd_tasks, bb_tasks, rsi_tasks, diosc_tasks, sektor_xu100_tasks, df_konum
-
+def load_ltr(xls: pd.ExcelFile, sheet: str) -> pd.DataFrame | None:
+    if sheet not in xls.sheet_names: return None
+    df = pd.read_excel(xls, sheet_name=sheet, index_col=0)
+    df.columns = df.columns.astype(str).str.strip()
+    return df.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
 
 def main() -> None:
-    ema_tasks, macd_tasks, bb_tasks, rsi_tasks, diosc_tasks, sektor_xu100_tasks, _ = build_tasks()
+    fiyat = resolve("main_indis_fiyat.xlsx", "main-indis-fiyat-results")
+    ind = resolve("indis_indicators.xlsx", "indis-indicators-results")
+    with pd.ExcelFile(fiyat) as xf: close = load_ltr(xf, "Kapanış")
+    with pd.ExcelFile(ind) as xi:
+        sheets = {s: load_ltr(xi, s) for s in ("EMA_23","EMA_50","EMA_100","MACD","Sinyal","Histogram","BB_Ust","BB_Orta","BB_Alt","RSI","DIOSC")}
+    konum = sxu = None
+    try:
+        with pd.ExcelFile(resolve("endeks_kiyas.xlsx", "endeks-kiyas-results")) as xe:
+            if "endeks konum 0-100" in xe.sheet_names: konum = pd.read_excel(xe, "endeks konum 0-100")
+            sxu = load_ltr(xe, "sektor vs XU100")
+    except FileNotFoundError: pass
 
-    counts = {
-        "ema": len(ema_tasks),
-        "macd": len(macd_tasks),
-        "bb": len(bb_tasks),
-        "rsi": len(rsi_tasks),
-        "diosc": len(diosc_tasks),
-        "sektor_xu100": len(sektor_xu100_tasks),
-    }
-    print("png_indis görev sayıları:", counts)
-    if sum(counts.values()) == 0:
-        raise RuntimeError("0 PNG görevi üretildi; sayfa veya sütun adlarını kontrol et.")
+    syms = []
+    if konum is not None and "Endeks Kodu" in konum.columns:
+        syms += [str(v).strip() for v in konum["Endeks Kodu"].dropna() if str(v).strip()]
+    syms += [c for c in close.columns if c != "Tarih" and c not in syms]
 
-    with ProcessPoolExecutor() as ex:
-        if ema_tasks:
-            list(ex.map(render_price_ema, ema_tasks))
-        if macd_tasks:
-            list(ex.map(render_macd, macd_tasks))
-        if bb_tasks:
-            list(ex.map(render_bollinger, bb_tasks))
-        if rsi_tasks:
-            list(ex.map(render_rsi, rsi_tasks))
-        if diosc_tasks:
-            list(ex.map(render_diosc, diosc_tasks))
-        if sektor_xu100_tasks:
-            list(ex.map(render_sektor_vs_xu100, sektor_xu100_tasks))
+    jobs = []
+    for s in syms:
+        def pack(kind, cols):
+            if all(k in close.columns if k == "Kapanış" else (sheets.get(k) is not None and s in sheets[k].columns) for k in cols):
+                d = pd.DataFrame({k: num((close if k == "Kapanış" else sheets[k])[s]) for k in cols}).dropna(how="all")
+                if not d.empty: jobs.append((kind, s, d))
+        pack("fiyat_ema", ("Kapanış","EMA_23","EMA_50","EMA_100"))
+        pack("macd", ("MACD","Sinyal","Histogram"))
+        pack("bollinger", ("Kapanış","BB_Ust","BB_Orta","BB_Alt"))
+        pack("rsi", ("RSI",)); pack("diosc", ("DIOSC",))
+        if sxu is not None and s in sxu.columns:
+            d = pd.DataFrame({"deger": num(sxu[s])}).dropna(how="all")
+            if not d.empty: jobs.append(("sektor_vs_xu100", s, d))
 
+    print(f"jobs={len(jobs)}")
+    if not jobs: raise RuntimeError("0 PNG görevi üretildi")
+    with ProcessPoolExecutor() as ex: list(ex.map(render, jobs))
 
-if __name__ == "__main__":
-    main()
+if __name__ == "__main__": main()
