@@ -1,0 +1,27 @@
+name: "Ziraat Temel Veri (Manuel)"
+on:
+  workflow_dispatch:
+
+jobs:
+  run-ziraat-temel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install pandas numpy requests openpyxl
+      - run: python -u ziraat_temel.py
+        env:
+          PDFK: ${{ secrets.PDFK }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ziraat_temel_veri
+          path: ziraat_temel_veri.xlsx
+          retention-days: 6
+          if-no-files-found: ignore
