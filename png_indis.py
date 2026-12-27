@@ -86,7 +86,7 @@ def main() -> None:
     jobs = []
     for s in syms:
         def pack(kind, cols):
-            if all(k in close.columns if k == "Kapanış" else (sheets.get(k) is not None and s in sheets[k].columns) for k in cols):
+            if all(s in close.columns if k == "Kapanış" else (sheets.get(k) is not None and s in sheets[k].columns) for k in cols):
                 d = pd.DataFrame({k: num((close if k == "Kapanış" else sheets[k])[s]) for k in cols}).dropna(how="all")
                 if not d.empty: jobs.append((kind, s, d))
         pack("fiyat_ema", ("Kapanış","EMA_23","EMA_50","EMA_100"))
@@ -97,7 +97,11 @@ def main() -> None:
             d = pd.DataFrame({"deger": num(sxu[s])}).dropna(how="all")
             if not d.empty: jobs.append(("sektor_vs_xu100", s, d))
 
-    print(f"jobs={len(jobs)}")
+    print(
+        f"jobs={len(jobs)} | "
+        f"fiyat_ema={sum(j[0]=='fiyat_ema' for j in jobs)}, "
+        f"bollinger={sum(j[0]=='bollinger' for j in jobs)}"
+    )
     if not jobs: raise RuntimeError("0 PNG görevi üretildi")
     with ProcessPoolExecutor() as ex: list(ex.map(render, jobs))
 
