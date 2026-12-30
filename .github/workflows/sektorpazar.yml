@@ -39,30 +39,38 @@ jobs:
         run: |
           set -euo pipefail
 
-          SRC_FILE="sektorpazar.xlsx"
-          if [ ! -f "${SRC_FILE}" ]; then
-            echo "sektorpazar.xlsx bulunamadi, pazar-dolasim branch push atlandi."
+          SRC_XLSX="sektorpazar.xlsx"
+          SRC_CSV="sektorpazar.csv"
+          if [ ! -f "${SRC_XLSX}" ] || [ ! -f "${SRC_CSV}" ]; then
+            echo "sektorpazar ciktilari bulunamadi, pazar-dolasim branch push atlandi."
             exit 0
           fi
 
           rm -rf /tmp/pazar_dolasim_work /tmp/pazar_dolasim_repo
           mkdir -p /tmp/pazar_dolasim_work/pazar-dolasim
-          cp -a "${SRC_FILE}" /tmp/pazar_dolasim_work/pazar-dolasim/sektorpazar.xlsx
+          cp -a "${SRC_XLSX}" /tmp/pazar_dolasim_work/pazar-dolasim/sektorpazar.xlsx
 
           python3 - <<'EOF'
           import csv
-          import openpyxl
 
-          src = "/tmp/pazar_dolasim_work/pazar-dolasim/sektorpazar.xlsx"
+          src = "sektorpazar.csv"
           dst = "/tmp/pazar_dolasim_work/pazar-dolasim/sektorpazar.csv"
 
-          wb = openpyxl.load_workbook(src, data_only=True)
-          ws = wb.active
+          with open(src, "r", newline="", encoding="utf-8-sig") as f_in:
+              rows = list(csv.reader(f_in))
 
-          with open(dst, "w", newline="", encoding="utf-8-sig") as f:
-              writer = csv.writer(f)
-              for row in ws.iter_rows(values_only=True):
-                  writer.writerow(["" if v is None else v for v in row])
+          for i, row in enumerate(rows):
+              if i == 0 or len(row) <= 6:
+                  continue
+              val = row[6].strip()
+              if val and "," not in val and "." in val:
+                  parts = val.split(".")
+                  if len(parts) == 2 and len(parts[1]) <= 2:
+                      row[6] = f"{parts[0]},{parts[1]}"
+
+          with open(dst, "w", newline="", encoding="utf-8") as f_out:
+              writer = csv.writer(f_out, quoting=csv.QUOTE_MINIMAL)
+              writer.writerows(rows)
           EOF
 
           git config --global user.name "github-actions[bot]"
