@@ -1,9 +1,10 @@
 name: endeks-csv-guncelle
 
 on:
-  schedule:
-    - cron: "30 15 * * 1-5" # Hafta içi ~18:30 TSİ (BIST kapanış sonrası)
   workflow_dispatch:
+  # İstersen yedek olarak GitHub içi schedule'ı da bırakabilirsin:
+  # schedule:
+  #   - cron: "30 15 * * 1-5" # UTC 15:30 = ~18:30 TSİ
 
 permissions:
   contents: write
