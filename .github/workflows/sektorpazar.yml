@@ -49,6 +49,22 @@ jobs:
           mkdir -p /tmp/pazar_dolasim_work/pazar-dolasim
           cp -a "${SRC_FILE}" /tmp/pazar_dolasim_work/pazar-dolasim/sektorpazar.xlsx
 
+          python3 - <<'EOF'
+          import csv
+          import openpyxl
+
+          src = "/tmp/pazar_dolasim_work/pazar-dolasim/sektorpazar.xlsx"
+          dst = "/tmp/pazar_dolasim_work/pazar-dolasim/sektorpazar.csv"
+
+          wb = openpyxl.load_workbook(src, data_only=True)
+          ws = wb.active
+
+          with open(dst, "w", newline="", encoding="utf-8-sig") as f:
+              writer = csv.writer(f)
+              for row in ws.iter_rows(values_only=True):
+                  writer.writerow(["" if v is None else v for v in row])
+          EOF
+
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
