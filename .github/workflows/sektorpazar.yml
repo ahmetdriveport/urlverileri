@@ -6,6 +6,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - uses: actions/checkout@v4
@@ -30,3 +32,45 @@ jobs:
           name: sektorpazar-excel
           path: sektorpazar.xlsx
           retention-days: 6
+
+      - name: Push sektorpazar to pazar-dolasim branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          SRC_FILE="sektorpazar.xlsx"
+          if [ ! -f "${SRC_FILE}" ]; then
+            echo "sektorpazar.xlsx bulunamadi, pazar-dolasim branch push atlandi."
+            exit 0
+          fi
+
+          rm -rf /tmp/pazar_dolasim_work /tmp/pazar_dolasim_repo
+          mkdir -p /tmp/pazar_dolasim_work/pazar-dolasim
+          cp -a "${SRC_FILE}" /tmp/pazar_dolasim_work/pazar-dolasim/sektorpazar.xlsx
+
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          if git ls-remote --exit-code --heads origin pazar-dolasim >/dev/null 2>&1; then
+            git clone --depth 1 --branch pazar-dolasim "${REMOTE_URL}" /tmp/pazar_dolasim_repo
+            rm -rf /tmp/pazar_dolasim_repo/pazar-dolasim
+            mkdir -p /tmp/pazar_dolasim_repo/pazar-dolasim
+            cp -a /tmp/pazar_dolasim_work/pazar-dolasim/. /tmp/pazar_dolasim_repo/pazar-dolasim/
+
+            git -C /tmp/pazar_dolasim_repo add -f pazar-dolasim
+            if git -C /tmp/pazar_dolasim_repo diff --cached --quiet; then
+              echo "Degisiklik yok, push atlandi."
+            else
+              git -C /tmp/pazar_dolasim_repo commit -m "Update sektorpazar (${GITHUB_RUN_NUMBER})"
+              git -C /tmp/pazar_dolasim_repo push origin pazar-dolasim
+            fi
+          else
+            git -C /tmp/pazar_dolasim_work init -b pazar-dolasim
+            git -C /tmp/pazar_dolasim_work add -f pazar-dolasim
+            git -C /tmp/pazar_dolasim_work commit -m "Initial pazar-dolasim (${GITHUB_RUN_NUMBER})"
+            git -C /tmp/pazar_dolasim_work remote add origin "${REMOTE_URL}"
+            git -C /tmp/pazar_dolasim_work push -u origin pazar-dolasim
+          fi
