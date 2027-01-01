@@ -20,7 +20,7 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
 from webdriver_manager.chrome import ChromeDriverManager
 
-raw_secret = os.environ.get("YABANCI_ORANI")
+raw_secret = os.environ.get("GAIJIN")
 if not raw_secret:
     raise KeyError("YABANCI_ORANI ortam değişkeni bulunamadı.")
 secret = json.loads(raw_secret)
