@@ -169,6 +169,7 @@ PY
 
       - name: Hisse pazar sektör dolaşım artifact yükle
         uses: actions/upload-artifact@v4
+        
         with:
           name: hisse_pazar_sektor_dolasim
           path: hisse_pazar_sektor_dolasim.xlsx
