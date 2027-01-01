@@ -1,4 +1,4 @@
-name: indikator getiri hesapla
+name: indikator getiri hesapla PNG yaz
 
 on:
   workflow_run:
@@ -34,7 +34,7 @@ jobs:
       - name: Bagimliliklari kur
         run: |
           python -m pip install --upgrade pip
-          pip install pandas numpy openpyxl pyyaml
+          pip install pandas numpy openpyxl pyyaml matplotlib pillow
 
       - name: Kaynak run ID belirle
         id: run_info
@@ -150,4 +150,34 @@ jobs:
             hisse_indikator.xlsx
             hisse_getiri.xlsx
             hisse_pazar_sektor_dolasim.xlsx
+          retention-days: 6
+
+      - name: Hisse PNG grafiklerini uret
+        env:
+          HISSE_XLSX: artifacts/hisse_fiyat/hisse_fiyat.xlsx
+          HISSE_INDIKATOR_XLSX: hisse_indikator.xlsx
+          KIYAS_XLSX: hisse_pazar_sektor_dolasim.xlsx
+          CHART_OUT_DIR: hisse-charts
+        run: python hisse_png.py
+
+      - name: Endeks PNG grafiklerini uret
+        env:
+          ENDEKS_XLSX: artifacts/endeks_fiyat/endeks_fiyat.xlsx
+          ENDEKS_INDIKATOR_XLSX: endeks_indikator.xlsx
+          KIYAS_XLSX: hisse_pazar_sektor_dolasim.xlsx
+          ENDKS_CHART_OUT_DIR: endeks-charts
+        run: python endeks_png.py
+
+      - name: Hisse PNG artifact yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: hisse_charts_png
+          path: hisse-charts
+          retention-days: 6
+
+      - name: Endeks PNG artifact yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: endeks_charts_png
+          path: endeks-charts
           retention-days: 6
