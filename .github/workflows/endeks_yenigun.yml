@@ -2,9 +2,10 @@ name: endeks-csv-guncelle
 
 on:
   workflow_dispatch:
-  # İstersen yedek olarak GitHub içi schedule'ı da bırakabilirsin:
-  # schedule:
-  #   - cron: "30 15 * * 1-5" # UTC 15:30 = ~18:30 TSİ
+
+concurrency:
+  group: endeks-csv-guncelle-${{ github.ref_name }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -29,8 +30,7 @@ jobs:
           pip install pandas requests
 
       - name: Fetch BIST index CSV
-        run: |
-          python endeks_cek.py
+        run: python endeks_cek.py
 
       - name: Commit and push if CSV changed
         run: |
