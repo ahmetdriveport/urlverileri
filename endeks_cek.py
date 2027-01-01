@@ -1,6 +1,7 @@
 import io
 import os
 import tempfile
+import time
 import zipfile
 import pandas as pd
 import requests
@@ -12,7 +13,6 @@ CSV_MAP = {
     "Düşük": "data/endeks_düşük.csv",
 }
 MAX_SATIR = 510
-
 
 def temizle_sayi(s):
     if s is None or pd.isna(s):
@@ -51,62 +51,67 @@ def csv_oku(csv_path: str) -> pd.DataFrame:
     df.columns = [str(c).strip().upper() for c in df.columns]
     return df
 
+def zip_son_gun_oku(url: str = ZIP_URL, retries: int = 3, delay: float = 1.5) -> tuple[str, dict[str, dict[str, float]]]:
+    for attempt in range(1, retries + 1):
+        try:
+            resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
+            resp.raise_for_status()
 
-def zip_son_gun_oku(url: str = ZIP_URL) -> tuple[str, dict[str, dict[str, float]]]:
-    resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
-    resp.raise_for_status()
+            with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
+                hedef_ad = next(
+                    (n for n in zf.namelist() if n.lower().endswith("fiyatendeksleri_priceindices.csv")),
+                    None,
+                )
+                if not hedef_ad:
+                    raise ValueError("ZIP içinde FiyatEndeksleri_PriceIndices.csv bulunamadı.")
 
-    with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
-        hedef_ad = next(
-            (n for n in zf.namelist() if n.lower().endswith("fiyatendeksleri_priceindices.csv")),
-            None,
-        )
-        if not hedef_ad:
-            raise ValueError("ZIP içinde FiyatEndeksleri_PriceIndices.csv bulunamadı.")
+                raw = zf.read(hedef_ad)
+                for enc in ("utf-8-sig", "cp1254", "latin1"):
+                    try:
+                        metin = raw.decode(enc)
+                        break
+                    except UnicodeDecodeError:
+                        continue
+                else:
+                    raise ValueError("CSV decode edilemedi.")
 
-        raw = zf.read(hedef_ad)
-        for enc in ("utf-8-sig", "cp1254", "latin1"):
-            try:
-                metin = raw.decode(enc)
-                break
-            except UnicodeDecodeError:
-                continue
-        else:
-            raise ValueError("CSV decode edilemedi.")
+                sep = ";" if metin.count(";") > metin.count(",") else ","
+                df = pd.read_csv(io.StringIO(metin), sep=sep, dtype=str)
 
-        sep = ";" if metin.count(";") > metin.count(",") else ","
-        df = pd.read_csv(io.StringIO(metin), sep=sep, dtype=str)
+                if df.shape[1] > 1 and str(df.iloc[0, 1]).strip().upper() in {"INDEX CODE", "ENDEKS KODU"}:
+                    df = df.iloc[1:].copy()
 
-        if df.shape[1] > 1 and str(df.iloc[0, 1]).strip().upper() in {"INDEX CODE", "ENDEKS KODU"}:
-            df = df.iloc[1:].copy()
+                cols = {c.strip().upper(): c for c in df.columns}
+                c_kod = next((v for k, v in cols.items() if "ENDEKS KODU" in k or "INDEX CODE" in k), df.columns[1])
+                c_kur = next((v for k, v in cols.items() if "KUR TURU" in k or "CURRENCY" in k), None)
+                c_tar = next((v for k, v in cols.items() if "TARIH" in k or "TARİH" in k or "DATE" in k), None)
+                c_kap = next((v for k, v in cols.items() if "KAPANIS" in k or "KAPANIŞ" in k or "CLOSING" in k), None)
+                c_dus = next((v for k, v in cols.items() if "EN DUSUK" in k or "EN DÜŞÜK" in k or "LOWEST" in k), None)
+                c_yuk = next((v for k, v in cols.items() if "EN YUKSEK" in k or "EN YÜKSEK" in k or "HIGHEST" in k), None)
 
-        cols = {c.strip().upper(): c for c in df.columns}
-        c_kod = next((v for k, v in cols.items() if "ENDEKS KODU" in k or "INDEX CODE" in k), df.columns[1])
-        c_kur = next((v for k, v in cols.items() if "KUR TURU" in k or "CURRENCY" in k), None)
-        c_tar = next((v for k, v in cols.items() if "TARIH" in k or "TARİH" in k or "DATE" in k), None)
-        c_kap = next((v for k, v in cols.items() if "KAPANIS" in k or "KAPANIŞ" in k or "CLOSING" in k), None)
-        c_dus = next((v for k, v in cols.items() if "EN DUSUK" in k or "EN DÜŞÜK" in k or "LOWEST" in k), None)
-        c_yuk = next((v for k, v in cols.items() if "EN YUKSEK" in k or "EN YÜKSEK" in k or "HIGHEST" in k), None)
+                df = df[df[c_kur].astype(str).str.strip().str.upper() == "TRY"].copy()
+                tarih_dt = pd.to_datetime(df[c_tar].astype(str).str.strip(), dayfirst=True, errors="coerce")
+                df = df[tarih_dt.notna()].copy()
+                tarih_dt = tarih_dt.loc[df.index]
 
-        df = df[df[c_kur].astype(str).str.strip().str.upper() == "TRY"].copy()
-        tarih_dt = pd.to_datetime(df[c_tar].astype(str).str.strip(), dayfirst=True, errors="coerce")
-        df = df[tarih_dt.notna()].copy()
-        tarih_dt = tarih_dt.loc[df.index]
+                son_tarih = tarih_dt.max().strftime("%d.%m.%Y")
+                df_gun = df[tarih_dt.dt.strftime("%d.%m.%Y") == son_tarih]
 
-        son_tarih = tarih_dt.max().strftime("%d.%m.%Y")
-        df_gun = df[tarih_dt.dt.strftime("%d.%m.%Y") == son_tarih]
+                kayit: dict[str, dict[str, float]] = {}
+                for _, row in df_gun.iterrows():
+                    kod = str(row.get(c_kod, "")).strip().upper()
+                    if not kod:
+                        continue
+                    kap = temizle_sayi(row.get(c_kap))
+                    dus = temizle_sayi(row.get(c_dus)) if c_dus else kap
+                    yuk = temizle_sayi(row.get(c_yuk)) if c_yuk else kap
+                    kayit[kod] = {"Kapanış": kap, "Düşük": dus, "Yüksek": yuk}
 
-        kayit: dict[str, dict[str, float]] = {}
-        for _, row in df_gun.iterrows():
-            kod = str(row.get(c_kod, "")).strip().upper()
-            if not kod:
-                continue
-            kap = temizle_sayi(row.get(c_kap))
-            dus = temizle_sayi(row.get(c_dus)) if c_dus else kap
-            yuk = temizle_sayi(row.get(c_yuk)) if c_yuk else kap
-            kayit[kod] = {"Kapanış": kap, "Düşük": dus, "Yüksek": yuk}
-
-        return son_tarih, kayit
+                return son_tarih, kayit
+        except (requests.RequestException, zipfile.BadZipFile):
+            if attempt == retries:
+                raise
+            time.sleep(delay * attempt)
 
 
 def csv_kaydet(csv_path: str, df: pd.DataFrame):
