@@ -152,37 +152,14 @@ jobs:
             test -f "$f"
           done
 
-      - name: Endeks indikator artifact yukle
+      - name: Tum indikator ve getiri artifact yukle
         uses: actions/upload-artifact@v4
         with:
-          name: endeks_indikator
-          path: endeks_indikator.xlsx
-          retention-days: 6
-
-      - name: Endeks getiri artifact yukle
-        uses: actions/upload-artifact@v4
-        with:
-          name: endeks_getiri
-          path: endeks_getiri.xlsx
-          retention-days: 6
-
-      - name: Hisse indikator artifact yukle
-        uses: actions/upload-artifact@v4
-        with:
-          name: hisse_indikator
-          path: hisse_indikator.xlsx
-          retention-days: 6
-
-      - name: Hisse getiri artifact yukle
-        uses: actions/upload-artifact@v4
-        with:
-          name: hisse_getiri
-          path: hisse_getiri.xlsx
-          retention-days: 6
-
-      - name: Hisse pazar sektor dolasim artifact yukle
-        uses: actions/upload-artifact@v4
-        with:
-          name: hisse_pazar_sektor_dolasim
-          path: hisse_pazar_sektor_dolasim.xlsx
+          name: indikator_getiri_ciktilari
+          path: |
+            endeks_indikator.xlsx
+            endeks_getiri.xlsx
+            hisse_indikator.xlsx
+            hisse_getiri.xlsx
+            hisse_pazar_sektor_dolasim.xlsx
           retention-days: 6
