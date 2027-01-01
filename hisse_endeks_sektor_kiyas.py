@@ -10,6 +10,7 @@ path_endeks = os.environ.get("ENDEKS_XLSX", "endeks_fiyat.xlsx")
 path_sektor = os.environ.get("SEKTOR_XLSX", "sektorpazar_in/sektorpazar.xlsx")
 output_path = os.environ.get("OUT_XLSX", "hisse_pazar_sektor_dolasim.xlsx")
 
+
 def parse_sayi(val):
     if val is None or pd.isna(val):
         return np.nan
@@ -31,6 +32,7 @@ def parse_sayi(val):
         return float(txt)
     except Exception:
         return np.nan
+
 
 def oku_fiyat_xlsx(path: str, sheet_name: str = "Kapanış") -> pd.DataFrame:
     if not os.path.exists(path):
@@ -56,6 +58,7 @@ def oku_fiyat_xlsx(path: str, sheet_name: str = "Kapanış") -> pd.DataFrame:
     df = df.rename(columns=rename_map)
     return df
 
+
 def scale_series_0_100(series: pd.Series) -> pd.Series:
     """Bir seriyi kendi min-max aralığına göre 0-100 ölçekler."""
     num = pd.to_numeric(series, errors="coerce")
@@ -70,6 +73,17 @@ def scale_series_0_100(series: pd.Series) -> pd.Series:
 
     scaled = ((num - min_val) / (max_val - min_val)) * 100.0
     return scaled.apply(lambda x: round(float(x), 2) if pd.notna(x) else "")
+
+
+def format_tarih_desc(df_series: pd.DataFrame, df_scaled: pd.DataFrame) -> pd.DataFrame:
+    """Ölçeklenmiş tabloyu Tarih sütununa göre yeni -> eski sıralar ve DD.MM.YYYY yapar."""
+    tarih_dt = pd.to_datetime(df_series["Tarih"], errors="coerce")
+    out = df_scaled.copy()
+    out["_tarih_dt"] = tarih_dt
+    out = out.sort_values("_tarih_dt", ascending=False, na_position="last", kind="mergesort")
+    out["Tarih"] = out["_tarih_dt"].dt.strftime("%d.%m.%Y").fillna("")
+    return out.drop(columns=["_tarih_dt"]).reset_index(drop=True)
+
 
 def calc_last_konum_0_100(df_series: pd.DataFrame, col: str, latest_date: pd.Timestamp):
     """Verilen seride son tarihin kendi min-max aralığına göre 0-100 konumunu döndürür."""
@@ -115,6 +129,7 @@ def create_lastdate_long(df_k, df_sk, df_tl):
         columns=["Tarih", "Hisse Kodu", "XU100 Konum", "Sektör Konum", "TL Konum"],
     )
 
+
 def create_lastdate_endeks(df_sx, df_tl_endeks):
     df_work = df_sx.copy()
     df_work["Tarih_dt"] = pd.to_datetime(df_work["Tarih"], errors="coerce")
@@ -152,6 +167,7 @@ def create_lastdate_endeks(df_sx, df_tl_endeks):
 
     return pd.DataFrame(records, columns=["Tarih", "Endeks Kodu", "Konum 0-100", "TL Konum"])
 
+
 def xlsx_atomik_kaydet(out_path: str, sayfalar: dict[str, pd.DataFrame]):
     klasor = os.path.dirname(os.path.abspath(out_path))
     os.makedirs(klasor, exist_ok=True)
@@ -168,6 +184,7 @@ def xlsx_atomik_kaydet(out_path: str, sayfalar: dict[str, pd.DataFrame]):
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
         raise
+
 
 def main():
     try:
@@ -188,10 +205,10 @@ def main():
         }
         df_kiyas = pd.concat([df_merge[["Tarih"]], pd.DataFrame(calc_dict)], axis=1)
 
-        df_kiyas_out = pd.DataFrame()
-        df_kiyas_out["Tarih"] = pd.to_datetime(df_kiyas["Tarih"], errors="coerce").dt.strftime("%d.%m.%Y")
+        df_kiyas_scaled = pd.DataFrame({"Tarih": df_kiyas["Tarih"]})
         for c in df_kiyas.columns[1:]:
-            df_kiyas_out[c] = scale_series_0_100(df_kiyas[c])
+            df_kiyas_scaled[c] = scale_series_0_100(df_kiyas[c])
+        df_kiyas_out = format_tarih_desc(df_kiyas, df_kiyas_scaled)
 
         # 2. hisse vs sektor
         sektor_map = {
@@ -218,12 +235,10 @@ def main():
 
         df_sektor_kiyas = pd.concat([df_hisse[["Tarih"]], pd.DataFrame(calc_sektor)], axis=1)
 
-        df_sektor_kiyas_out = pd.DataFrame()
-        df_sektor_kiyas_out["Tarih"] = pd.to_datetime(
-            df_sektor_kiyas["Tarih"], errors="coerce"
-        ).dt.strftime("%d.%m.%Y")
+        df_sektor_kiyas_scaled = pd.DataFrame({"Tarih": df_sektor_kiyas["Tarih"]})
         for c in df_sektor_kiyas.columns[1:]:
-            df_sektor_kiyas_out[c] = scale_series_0_100(df_sektor_kiyas[c])
+            df_sektor_kiyas_scaled[c] = scale_series_0_100(df_sektor_kiyas[c])
+        df_sektor_kiyas_out = format_tarih_desc(df_sektor_kiyas, df_sektor_kiyas_scaled)
 
         # 3. sektor vs XU100
         calc_sektorxu = {}
@@ -236,12 +251,10 @@ def main():
 
         df_sektorxu = pd.concat([df_endeks[["Tarih"]], pd.DataFrame(calc_sektorxu)], axis=1)
 
-        df_sektorxu_out = pd.DataFrame()
-        df_sektorxu_out["Tarih"] = pd.to_datetime(
-            df_sektorxu["Tarih"], errors="coerce"
-        ).dt.strftime("%d.%m.%Y")
+        df_sektorxu_scaled = pd.DataFrame({"Tarih": df_sektorxu["Tarih"]})
         for c in df_sektorxu.columns[1:]:
-            df_sektorxu_out[c] = scale_series_0_100(df_sektorxu[c])
+            df_sektorxu_scaled[c] = scale_series_0_100(df_sektorxu[c])
+        df_sektorxu_out = format_tarih_desc(df_sektorxu, df_sektorxu_scaled)
 
         # 4. hisse konum 0-100
         df_last = create_lastdate_long(df_kiyas, df_sektor_kiyas, df_hisse)
