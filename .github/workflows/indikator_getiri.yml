@@ -2,13 +2,13 @@ name: indikator getiri hesapla
 
 on:
   workflow_run:
-    workflows: ["fiyat_al.yml"]
+    workflows: ["hisse endeks fiyat"]
     types:
       - completed
   workflow_dispatch:
     inputs:
       run_id:
-        description: "Manuel test için kaynak fiyat_al.yml run ID (opsiyonel)"
+        description: "Kaynak 'hisse endeks fiyat' run ID (boşsa son başarılı run bulunur)"
         required: false
         type: string
 
@@ -41,19 +41,47 @@ jobs:
 
       - name: Kaynak run ID belirle
         id: run_info
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_run" ]; then
-            echo "run_id=${{ github.event.workflow_run.id }}" >> "$GITHUB_OUTPUT"
-            echo "has_run=true" >> "$GITHUB_OUTPUT"
-          elif [ -n "${{ inputs.run_id }}" ]; then
-            echo "run_id=${{ inputs.run_id }}" >> "$GITHUB_OUTPUT"
-            echo "has_run=true" >> "$GITHUB_OUTPUT"
+          set -e
+          if [ "$EVENT_NAME" = "workflow_run" ] && [ -n "$WORKFLOW_RUN_ID" ]; then
+            RUN_ID="$WORKFLOW_RUN_ID"
+          elif [ -n "$INPUT_RUN_ID" ]; then
+            RUN_ID="$INPUT_RUN_ID"
           else
-            echo "has_run=false" >> "$GITHUB_OUTPUT"
+            RUN_ID=$(python - <<'PY'
+import json, os, urllib.parse, urllib.request
+repo = os.environ["REPO"]
+token = os.environ["GH_TOKEN"]
+wf_name = urllib.parse.quote("hisse endeks fiyat")
+url = f"https://api.github.com/repos/{repo}/actions/workflows/{wf_name}/runs?status=success&per_page=1"
+req = urllib.request.Request(url, headers={
+    "Authorization": f"Bearer {token}",
+    "Accept": "application/vnd.github+json",
+    "User-Agent": "github-actions",
+})
+with urllib.request.urlopen(req, timeout=20) as resp:
+    data = json.loads(resp.read().decode())
+runs = data.get("workflow_runs") or []
+print(runs[0]["id"] if runs else "")
+PY
+)
           fi
 
+          if [ -z "$RUN_ID" ]; then
+            echo "❌ Kaynak run_id bulunamadı."
+            exit 1
+          fi
+
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "Kaynak run_id=$RUN_ID"
+
       - name: Endeks fiyat artifact indir
-        if: steps.run_info.outputs.has_run == 'true'
         uses: actions/download-artifact@v4
         with:
           name: endeks_fiyat
@@ -62,7 +90,6 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Hisse fiyat artifact indir
-        if: steps.run_info.outputs.has_run == 'true'
         uses: actions/download-artifact@v4
         with:
           name: hisse_fiyat
@@ -72,6 +99,8 @@ jobs:
 
       - name: Girdi dosyalarını doğrula
         run: |
+          echo "=== artifacts ağacı ==="
+          find artifacts -maxdepth 4 -ls || true
           test -f artifacts/endeks_fiyat/endeks_fiyat.xlsx
           test -f artifacts/hisse_fiyat/hisse_fiyat.xlsx
           test -f sektorpazar_in/sektorpazar.xlsx
