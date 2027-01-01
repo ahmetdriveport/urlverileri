@@ -1,4 +1,4 @@
-name: gaijin
+name: yabanci_orani
 
 on:
   workflow_dispatch:
@@ -28,22 +28,22 @@ jobs:
           pip install --upgrade pip
           pip install --upgrade requests pandas selenium webdriver-manager openpyxl matplotlib pillow
 
-      - name: Run gaijin
+      - name: Run yabanci_orani
         env:
-          GAIJIN: ${{ secrets.GAIJIN }}
-        run: python gaijin.py
+          YABANCI_ORANI: ${{ secrets.YABANCI_ORANI }}
+        run: python yabancı_oranı.py
 
       - name: Check generated outputs
         run: |
-          ls -la pivot_gaijin.xlsx || true
-          ls -la gaijin-charts/gaijin_png | head -n 20 || true
+          ls -la yabanci_orani.xlsx || true
+          ls -la yabanci_orani-charts/yabanci_orani_png | head -n 20 || true
 
       - name: Upload Excel artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pivot-gaijin-excel
-          path: pivot_gaijin.xlsx
+          name: yabanci-orani-excel
+          path: yabanci_orani.xlsx
           retention-days: 6
           if-no-files-found: ignore
 
@@ -51,49 +51,49 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: gaijin-charts-png
-          path: gaijin-charts/gaijin_png/*.png
+          name: yabanci_orani-charts-png
+          path: yabanci_orani-charts/yabanci_orani_png/*.png
           retention-days: 6
           if-no-files-found: ignore
 
-      - name: Push PNGs to gaijin-charts branch
+      - name: Push PNGs to yabanci_orani-charts branch
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
 
-          SRC_DIR="gaijin-charts/gaijin_png"
+          SRC_DIR="yabanci_orani-charts/yabanci_orani_png"
           if [ ! -d "${SRC_DIR}" ] || [ -z "$(find "${SRC_DIR}" -type f -name '*.png' | head -n 1)" ]; then
-            echo "PNG bulunamadi, gaijin-charts branch push atlandi."
+            echo "PNG bulunamadi, yabanci_orani-charts branch push atlandi."
             exit 0
           fi
 
-          rm -rf /tmp/gaijin_charts_work /tmp/gaijin_charts_repo
-          mkdir -p /tmp/gaijin_charts_work/gaijin_png
-          cp -a "${SRC_DIR}/." /tmp/gaijin_charts_work/gaijin_png/
+          rm -rf /tmp/yabanci_orani_charts_work /tmp/yabanci_orani_charts_repo
+          mkdir -p /tmp/yabanci_orani_charts_work/yabanci_orani_png
+          cp -a "${SRC_DIR}/." /tmp/yabanci_orani_charts_work/yabanci_orani_png/
 
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
-          if git ls-remote --exit-code --heads origin gaijin-charts >/dev/null 2>&1; then
-            git clone --depth 1 --branch gaijin-charts "${REMOTE_URL}" /tmp/gaijin_charts_repo
-            rm -rf /tmp/gaijin_charts_repo/gaijin_png
-            mkdir -p /tmp/gaijin_charts_repo/gaijin_png
-            cp -a /tmp/gaijin_charts_work/gaijin_png/. /tmp/gaijin_charts_repo/gaijin_png/
+          if git ls-remote --exit-code --heads origin yabanci_orani-charts >/dev/null 2>&1; then
+            git clone --depth 1 --branch yabanci_orani-charts "${REMOTE_URL}" /tmp/yabanci_orani_charts_repo
+            rm -rf /tmp/yabanci_orani_charts_repo/yabanci_orani_png
+            mkdir -p /tmp/yabanci_orani_charts_repo/yabanci_orani_png
+            cp -a /tmp/yabanci_orani_charts_work/yabanci_orani_png/. /tmp/yabanci_orani_charts_repo/yabanci_orani_png/
 
-            git -C /tmp/gaijin_charts_repo add -f gaijin_png
-            if git -C /tmp/gaijin_charts_repo diff --cached --quiet; then
+            git -C /tmp/yabanci_orani_charts_repo add -f yabanci_orani_png
+            if git -C /tmp/yabanci_orani_charts_repo diff --cached --quiet; then
               echo "Degisiklik yok, push atlandi."
             else
-              git -C /tmp/gaijin_charts_repo commit -m "Update gaijin PNG charts (${GITHUB_RUN_NUMBER})"
-              git -C /tmp/gaijin_charts_repo push origin gaijin-charts
+              git -C /tmp/yabanci_orani_charts_repo commit -m "Update yabanci_orani PNG charts (${GITHUB_RUN_NUMBER})"
+              git -C /tmp/yabanci_orani_charts_repo push origin yabanci_orani-charts
             fi
           else
-            git -C /tmp/gaijin_charts_work init -b gaijin-charts
-            git -C /tmp/gaijin_charts_work add -f gaijin_png
-            git -C /tmp/gaijin_charts_work commit -m "Initial gaijin-charts PNG charts (${GITHUB_RUN_NUMBER})"
-            git -C /tmp/gaijin_charts_work remote add origin "${REMOTE_URL}"
-            git -C /tmp/gaijin_charts_work push -u origin gaijin-charts
+            git -C /tmp/yabanci_orani_charts_work init -b yabanci_orani-charts
+            git -C /tmp/yabanci_orani_charts_work add -f yabanci_orani_png
+            git -C /tmp/yabanci_orani_charts_work commit -m "Initial yabanci_orani-charts PNG charts (${GITHUB_RUN_NUMBER})"
+            git -C /tmp/yabanci_orani_charts_work remote add origin "${REMOTE_URL}"
+            git -C /tmp/yabanci_orani_charts_work push -u origin yabanci_orani-charts
           fi
