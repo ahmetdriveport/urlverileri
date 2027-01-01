@@ -1,4 +1,5 @@
 from concurrent.futures import ProcessPoolExecutor
+import os
 from pathlib import Path
 
 import matplotlib
@@ -7,7 +8,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from PIL import Image
 
-BASE_OUT_DIR = Path("hisse-charts")
+BASE_OUT_DIR = Path(os.environ.get("CHART_OUT_DIR", "hisse-charts"))
 FIYAT_EMA_OUT_DIR = BASE_OUT_DIR / "fiyat_ema_png"
 MACD_OUT_DIR = BASE_OUT_DIR / "macd_png"
 BOLLINGER_OUT_DIR = BASE_OUT_DIR / "bollinger_png"
@@ -35,17 +36,29 @@ MACD_SHEETS = ["MACD", "Sinyal", "Histogram"]
 BB_SHEETS = ["BB_Ust", "BB_Orta", "BB_Alt"]
 RSI_SHEET = "RSI"
 DIOSC_SHEET = "DIOSC"
-HACIM_SHEETS = ["Hacim20", "Hacim50"]
+HACIM_SHEETS = ["Hacim 20", "Hacim 50"]
 HISSE_VS_XU100_SHEET = "hisse vs xu100"
 HISSE_VS_SEKTOR_SHEET = "hisse vs sektor"
 MAX_BARS = 450
 
+SEARCH_DIRS = [
+    Path("."),
+    Path("inputs"),
+    Path("artifacts/hisse_fiyat"),
+    Path("artifacts/indikator_getiri_ciktilari"),
+]
 
-def resolve_input_file(filename: str) -> Path:
-    candidates = [
-        Path(filename),
-        Path("inputs") / filename,
-    ]
+
+def resolve_input_file(filename: str, env_var: str | None = None) -> Path:
+    if env_var:
+        env_val = os.environ.get(env_var)
+        if env_val:
+            p = Path(env_val)
+            if p.exists():
+                return p
+            raise FileNotFoundError(f"'{env_var}' ile verilen dosya bulunamadı: {p}")
+
+    candidates = [base / filename for base in SEARCH_DIRS]
     for p in candidates:
         if p.exists():
             return p
@@ -125,13 +138,8 @@ def render_macd(task: tuple[str, pd.DataFrame]) -> str:
     hist = df["Histogram"].fillna(0)
     bar_colors = ["#66BB6A" if v >= 0 else "#EF9A9A" for v in hist]
 
-    # Histogram: sıfır çizgisine dayalı bar grafik
     ax.bar(x, hist, color=bar_colors, width=0.8, alpha=0.75, zorder=1)
-
-    # Sıfır referans çizgisi
     ax.axhline(0, color="#757575", linewidth=0.65, alpha=0.85, zorder=2)
-
-    # MACD (Mavi) ve Sinyal (Kırmızı) çizgi grafik
     ax.plot(x, df["MACD"], color="#1565C0", linewidth=1.0, zorder=3)
     ax.plot(x, df["Sinyal"], color="#D32F2F", linewidth=0.9, zorder=4)
 
@@ -155,7 +163,6 @@ def render_bollinger(task: tuple[str, pd.DataFrame]) -> str:
     fig.patch.set_facecolor("#FFFFFF")
     ax.set_facecolor("#FFFFFF")
 
-    # Sol (0) = en eski tarih, Sağ (N-1) = en yeni tarih
     x = range(len(df))
     ax.plot(x, df["BB_Ust"], color="#1565C0", linewidth=0.75, alpha=0.85)
     ax.plot(x, df["BB_Alt"], color="#1565C0", linewidth=0.75, alpha=0.85)
@@ -182,16 +189,13 @@ def render_rsi(task: tuple[str, pd.DataFrame]) -> str:
     fig.patch.set_facecolor("#FFFFFF")
     ax.set_facecolor("#FFFFFF")
 
-    # 30-50 arası açık pembe, 50-70 arası açık yeşil arka plan bantları
     ax.axhspan(30, 50, facecolor="#FCE4EC", alpha=0.95, zorder=1)
     ax.axhspan(50, 70, facecolor="#E8F5E9", alpha=0.95, zorder=1)
 
-    # 30, 50, 70 yatay referans çizgileri
     ax.axhline(30, color="#E57373", linewidth=0.5, linestyle="--", alpha=0.7, zorder=2)
     ax.axhline(50, color="#9E9E9E", linewidth=0.55, alpha=0.75, zorder=2)
     ax.axhline(70, color="#81C784", linewidth=0.5, linestyle="--", alpha=0.7, zorder=2)
 
-    # Mor RSI çizgisi
     x = range(len(df))
     ax.plot(x, df["RSI"], color="#7B1FA2", linewidth=1.15, zorder=3)
 
@@ -220,10 +224,7 @@ def render_diosc(task: tuple[str, pd.DataFrame]) -> str:
     vals = df["DIOSC"].fillna(0)
     bar_colors = ["#2E7D32" if v >= 0 else "#D32F2F" for v in vals]
 
-    # Sıfırdan büyükler yeşil, küçükler kırmızı bar
     ax.bar(x, vals, color=bar_colors, width=0.8, alpha=0.85, zorder=1)
-
-    # Sıfır referans çizgisi
     ax.axhline(0, color="#757575", linewidth=0.75, alpha=0.9, zorder=2)
 
     ax.axis("off")
@@ -246,7 +247,6 @@ def render_hacim(task: tuple[str, pd.DataFrame]) -> str:
     fig.patch.set_facecolor("#FFFFFF")
     ax.set_facecolor("#FFFFFF")
 
-    # Sol (0) = en eski tarih, Sağ (N-1) = en yeni tarih
     x = range(len(df))
     ax.plot(x, df["Hacim50"], color="#D32F2F", linewidth=0.95, alpha=0.9)
     ax.plot(x, df["Hacim20"], color="#2E7D32", linewidth=1.05, alpha=0.95)
@@ -270,18 +270,15 @@ def _render_four_band_chart(symbol: str, values: pd.Series, out_dir: Path) -> st
     fig.patch.set_facecolor("#FFFFFF")
     ax.set_facecolor("#FFFFFF")
 
-    # 4 seviye arka plan: 0-25 pembe, 25-50 mavi, 50-75 pembe, 75-100 mavi
     ax.axhspan(0, 25, facecolor="#FCE4EC", alpha=0.95, zorder=1)
     ax.axhspan(25, 50, facecolor="#E3F2FD", alpha=0.95, zorder=1)
     ax.axhspan(50, 75, facecolor="#FCE4EC", alpha=0.95, zorder=1)
     ax.axhspan(75, 100, facecolor="#E3F2FD", alpha=0.95, zorder=1)
 
-    # 25, 50, 75 yatay ayırıcı çizgiler
     ax.axhline(25, color="#9E9E9E", linewidth=0.45, linestyle="--", alpha=0.65, zorder=2)
     ax.axhline(50, color="#757575", linewidth=0.55, alpha=0.75, zorder=2)
     ax.axhline(75, color="#9E9E9E", linewidth=0.45, linestyle="--", alpha=0.65, zorder=2)
 
-    # Siyah veri çizgisi
     x = range(len(values))
     ax.plot(x, values, color="#000000", linewidth=1.15, zorder=3)
 
@@ -310,6 +307,12 @@ def render_hisse_vs_sektor(task: tuple[str, pd.DataFrame]) -> str:
     return _render_four_band_chart(symbol, df["deger"], HISSE_VS_SEKTOR_OUT_DIR)
 
 
+def _read_sheet_ltr(xls: pd.ExcelFile, sheet_name: str) -> pd.DataFrame:
+    df = pd.read_excel(xls, sheet_name=sheet_name, index_col=0)
+    df.columns = df.columns.astype(str).str.strip()
+    return df.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+
+
 def build_tasks() -> tuple[
     list[tuple[str, pd.DataFrame]],
     list[tuple[str, pd.DataFrame]],
@@ -321,12 +324,13 @@ def build_tasks() -> tuple[
     list[tuple[str, pd.DataFrame]],
 ]:
     takip_hisseler = load_hisse_listesi("dates.csv")
-    fiyat_file = resolve_input_file("fiyat.xlsx")
-    ind_file = resolve_input_file("indicators.xlsx")
+    fiyat_file = resolve_input_file("hisse_fiyat.xlsx", "HISSE_XLSX")
+    ind_file = resolve_input_file("hisse_indikator.xlsx", "HISSE_INDIKATOR_XLSX")
 
-    df_close = pd.read_excel(fiyat_file, sheet_name=PRICE_SHEET, index_col=0)
-    df_close.columns = df_close.columns.astype(str).str.strip()
-    df_close_ltr = df_close.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+    with pd.ExcelFile(fiyat_file) as xls_fiyat:
+        fiyat_sheets = set(xls_fiyat.sheet_names)
+        price_sheet = PRICE_SHEET if PRICE_SHEET in fiyat_sheets else xls_fiyat.sheet_names[0]
+        df_close_ltr = _read_sheet_ltr(xls_fiyat, price_sheet)
 
     ema_dfs_ltr: dict[str, pd.DataFrame] = {}
     macd_dfs_ltr: dict[str, pd.DataFrame] = {}
@@ -340,37 +344,25 @@ def build_tasks() -> tuple[
 
         for sheet in EMA_SHEETS:
             if sheet in available_sheets:
-                df_e = pd.read_excel(xls, sheet_name=sheet, index_col=0)
-                df_e.columns = df_e.columns.astype(str).str.strip()
-                ema_dfs_ltr[sheet] = df_e.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+                ema_dfs_ltr[sheet] = _read_sheet_ltr(xls, sheet)
 
         for sheet in MACD_SHEETS:
             if sheet in available_sheets:
-                df_m = pd.read_excel(xls, sheet_name=sheet, index_col=0)
-                df_m.columns = df_m.columns.astype(str).str.strip()
-                macd_dfs_ltr[sheet] = df_m.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+                macd_dfs_ltr[sheet] = _read_sheet_ltr(xls, sheet)
 
         for sheet in BB_SHEETS:
             if sheet in available_sheets:
-                df_b = pd.read_excel(xls, sheet_name=sheet, index_col=0)
-                df_b.columns = df_b.columns.astype(str).str.strip()
-                bb_dfs_ltr[sheet] = df_b.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+                bb_dfs_ltr[sheet] = _read_sheet_ltr(xls, sheet)
 
         for sheet in HACIM_SHEETS:
             if sheet in available_sheets:
-                df_h = pd.read_excel(xls, sheet_name=sheet, index_col=0)
-                df_h.columns = df_h.columns.astype(str).str.strip()
-                hacim_dfs_ltr[sheet] = df_h.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+                hacim_dfs_ltr[sheet] = _read_sheet_ltr(xls, sheet)
 
         if RSI_SHEET in available_sheets:
-            df_r = pd.read_excel(xls, sheet_name=RSI_SHEET, index_col=0)
-            df_r.columns = df_r.columns.astype(str).str.strip()
-            df_rsi_ltr = df_r.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+            df_rsi_ltr = _read_sheet_ltr(xls, RSI_SHEET)
 
         if DIOSC_SHEET in available_sheets:
-            df_d = pd.read_excel(xls, sheet_name=DIOSC_SHEET, index_col=0)
-            df_d.columns = df_d.columns.astype(str).str.strip()
-            df_diosc_ltr = df_d.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+            df_diosc_ltr = _read_sheet_ltr(xls, DIOSC_SHEET)
 
     # Fiyat + EMA görevleri
     ema_tasks: list[tuple[str, pd.DataFrame]] = []
@@ -441,7 +433,7 @@ def build_tasks() -> tuple[
             if not df_sym.empty:
                 diosc_tasks.append((sym, df_sym))
 
-    # Hacim20 + Hacim50 görevleri
+    # Hacim 20 + Hacim 50 görevleri
     hacim_tasks: list[tuple[str, pd.DataFrame]] = []
     if all(s in hacim_dfs_ltr for s in HACIM_SHEETS):
         for sym in takip_hisseler:
@@ -449,25 +441,23 @@ def build_tasks() -> tuple[
                 continue
 
             data = {
-                "Hacim20": clean_num(hacim_dfs_ltr["Hacim20"][sym]),
-                "Hacim50": clean_num(hacim_dfs_ltr["Hacim50"][sym]),
+                "Hacim20": clean_num(hacim_dfs_ltr["Hacim 20"][sym]),
+                "Hacim50": clean_num(hacim_dfs_ltr["Hacim 50"][sym]),
             }
             df_sym = pd.DataFrame(data).dropna(how="all").reset_index(drop=True)
             if not df_sym.empty:
                 hacim_tasks.append((sym, df_sym))
 
-    # endeks_kiyas.xlsx görevleri (hisse vs xu100 & hisse vs sektor)
+    # hisse_pazar_sektor_dolasim.xlsx görevleri (hisse vs xu100 & hisse vs sektor)
     hisse_xu100_tasks: list[tuple[str, pd.DataFrame]] = []
     hisse_sektor_tasks: list[tuple[str, pd.DataFrame]] = []
     try:
-        ek_file = resolve_input_file("endeks_kiyas.xlsx")
+        ek_file = resolve_input_file("hisse_pazar_sektor_dolasim.xlsx", "KIYAS_XLSX")
         with pd.ExcelFile(ek_file) as xls_ek:
             ek_sheets = set(xls_ek.sheet_names)
 
             if HISSE_VS_XU100_SHEET in ek_sheets:
-                df_hxu = pd.read_excel(xls_ek, sheet_name=HISSE_VS_XU100_SHEET, index_col=0)
-                df_hxu.columns = df_hxu.columns.astype(str).str.strip()
-                df_hxu_ltr = df_hxu.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+                df_hxu_ltr = _read_sheet_ltr(xls_ek, HISSE_VS_XU100_SHEET)
                 for sym in takip_hisseler:
                     if sym not in df_hxu_ltr.columns:
                         continue
@@ -480,9 +470,7 @@ def build_tasks() -> tuple[
                         hisse_xu100_tasks.append((sym, df_sym))
 
             if HISSE_VS_SEKTOR_SHEET in ek_sheets:
-                df_hsek = pd.read_excel(xls_ek, sheet_name=HISSE_VS_SEKTOR_SHEET, index_col=0)
-                df_hsek.columns = df_hsek.columns.astype(str).str.strip()
-                df_hsek_ltr = df_hsek.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+                df_hsek_ltr = _read_sheet_ltr(xls_ek, HISSE_VS_SEKTOR_SHEET)
                 for sym in takip_hisseler:
                     if sym not in df_hsek_ltr.columns:
                         continue
@@ -494,7 +482,7 @@ def build_tasks() -> tuple[
                     if not df_sym.empty:
                         hisse_sektor_tasks.append((sym, df_sym))
     except FileNotFoundError:
-        print("⚠️ 'endeks_kiyas.xlsx' bulunamadı; hisse vs xu100 / hisse vs sektor PNG'leri atlandı.")
+        print("⚠️ 'hisse_pazar_sektor_dolasim.xlsx' bulunamadı; hisse vs xu100 / hisse vs sektor PNG'leri atlandı.")
 
     return (
         ema_tasks,
