@@ -61,7 +61,7 @@ jobs:
 
       - name: Run yabanci_orani
         env:
-          YABANCI_ORANI: ${{ secrets.YABANCI_ORANI }}
+          YABANCI_ORANI: ${{ secrets.GAIJIN }}
           PREV_ARTIFACT_DIR: prev_artifact
           OUT_XLSX: yabanci_orani.xlsx
           CHART_OUT_DIR: yabanci_orani-charts
