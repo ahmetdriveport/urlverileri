@@ -3,11 +3,13 @@ name: yabanci_orani
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+  actions: read
+
 jobs:
   run-script:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
@@ -28,10 +30,42 @@ jobs:
           pip install --upgrade pip
           pip install --upgrade requests pandas selenium webdriver-manager openpyxl matplotlib pillow
 
+      - name: Onceki yabanci_oran artifact bul
+        id: prev_run
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          RUN_ID=$(curl -fsSL \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/actions/runs?status=success&per_page=100" \
+            | python3 -c "import sys,json; d=json.load(sys.stdin); r=[x for x in d.get('workflow_runs',[]) if x.get('name')=='yabanci_orani']; print(r[0]['id'] if r else '')")
+          if [ -z "$RUN_ID" ]; then
+            echo "Onceki basarili run bulunamadi."
+            exit 1
+          fi
+          echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: Onceki yabanci_oran artifact indir
+        if: steps.prev_run.outcome == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: yabancı_oran
+          path: prev_artifact
+          run-id: ${{ steps.prev_run.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Run yabanci_orani
         env:
           YABANCI_ORANI: ${{ secrets.YABANCI_ORANI }}
-        run: python yabancı_oranı.py
+          PREV_ARTIFACT_DIR: prev_artifact
+          OUT_XLSX: yabanci_orani.xlsx
+          CHART_OUT_DIR: yabanci_orani-charts
+        run: python yabanci_orani.py
 
       - name: Check generated outputs
         run: |
@@ -42,7 +76,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: yabanci-orani-excel
+          name: yabancı_oran
           path: yabanci_orani.xlsx
           retention-days: 6
           if-no-files-found: ignore
