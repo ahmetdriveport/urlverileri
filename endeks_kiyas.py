@@ -10,7 +10,6 @@ path_endeks = os.environ.get("ENDEKS_XLSX", "endeks_fiyat.xlsx")
 path_sektor = os.environ.get("SEKTOR_XLSX", "sektorpazar_in/sektorpazar.xlsx")
 output_path = os.environ.get("OUT_XLSX", "hisse_pazar_sektor_dolasim.xlsx")
 
-
 def parse_sayi(val):
     if val is None or pd.isna(val):
         return np.nan
@@ -32,7 +31,6 @@ def parse_sayi(val):
         return float(txt)
     except Exception:
         return np.nan
-
 
 def oku_fiyat_xlsx(path: str, sheet_name: str = "Kapanış") -> pd.DataFrame:
     if not os.path.exists(path):
@@ -58,7 +56,6 @@ def oku_fiyat_xlsx(path: str, sheet_name: str = "Kapanış") -> pd.DataFrame:
     df = df.rename(columns=rename_map)
     return df
 
-
 def scale_series_0_100(series: pd.Series) -> pd.Series:
     """Bir seriyi kendi min-max aralığına göre 0-100 ölçekler."""
     num = pd.to_numeric(series, errors="coerce")
@@ -73,7 +70,6 @@ def scale_series_0_100(series: pd.Series) -> pd.Series:
 
     scaled = ((num - min_val) / (max_val - min_val)) * 100.0
     return scaled.apply(lambda x: round(float(x), 2) if pd.notna(x) else "")
-
 
 def calc_last_konum_0_100(df_series: pd.DataFrame, col: str, latest_date: pd.Timestamp):
     """Verilen seride son tarihin kendi min-max aralığına göre 0-100 konumunu döndürür."""
@@ -119,7 +115,6 @@ def create_lastdate_long(df_k, df_sk, df_tl):
         columns=["Tarih", "Hisse Kodu", "XU100 Konum", "Sektör Konum", "TL Konum"],
     )
 
-
 def create_lastdate_endeks(df_sx, df_tl_endeks):
     df_work = df_sx.copy()
     df_work["Tarih_dt"] = pd.to_datetime(df_work["Tarih"], errors="coerce")
@@ -157,7 +152,6 @@ def create_lastdate_endeks(df_sx, df_tl_endeks):
 
     return pd.DataFrame(records, columns=["Tarih", "Endeks Kodu", "Konum 0-100", "TL Konum"])
 
-
 def xlsx_atomik_kaydet(out_path: str, sayfalar: dict[str, pd.DataFrame]):
     klasor = os.path.dirname(os.path.abspath(out_path))
     os.makedirs(klasor, exist_ok=True)
@@ -174,7 +168,6 @@ def xlsx_atomik_kaydet(out_path: str, sayfalar: dict[str, pd.DataFrame]):
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
         raise
-
 
 def main():
     try:
