@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 from concurrent.futures import ProcessPoolExecutor
 import os
 from pathlib import Path
@@ -8,555 +9,199 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from PIL import Image
 
-BASE_OUT_DIR = Path(os.environ.get("CHART_OUT_DIR", "hisse-charts"))
-FIYAT_EMA_OUT_DIR = BASE_OUT_DIR / "fiyat_ema_png"
-MACD_OUT_DIR = BASE_OUT_DIR / "macd_png"
-BOLLINGER_OUT_DIR = BASE_OUT_DIR / "bollinger_png"
-RSI_OUT_DIR = BASE_OUT_DIR / "rsi_png"
-DIOSC_OUT_DIR = BASE_OUT_DIR / "diosc_png"
-HACIM_OUT_DIR = BASE_OUT_DIR / "hacim_png"
-HISSE_VS_XU100_OUT_DIR = BASE_OUT_DIR / "hisse_vs_xu100_png"
-HISSE_VS_SEKTOR_OUT_DIR = BASE_OUT_DIR / "hisse_vs_sektor_png"
+OUT = Path(os.environ.get("CHART_OUT_DIR", "hisse-charts"))
+KINDS = (
+    "fiyat_ema",
+    "macd",
+    "bollinger",
+    "rsi",
+    "diosc",
+    "hacim",
+    "hisse_vs_xu100",
+    "hisse_vs_sektor",
+)
+DIRS = {k: OUT / f"{k}_png" for k in KINDS}
+for d in DIRS.values():
+    d.mkdir(parents=True, exist_ok=True)
 
-for out_dir in [
-    FIYAT_EMA_OUT_DIR,
-    MACD_OUT_DIR,
-    BOLLINGER_OUT_DIR,
-    RSI_OUT_DIR,
-    DIOSC_OUT_DIR,
-    HACIM_OUT_DIR,
-    HISSE_VS_XU100_OUT_DIR,
-    HISSE_VS_SEKTOR_OUT_DIR,
-]:
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-PRICE_SHEET = "Kapanış"
-EMA_SHEETS = ["EMA_23", "EMA_50", "EMA_100"]
-MACD_SHEETS = ["MACD", "Sinyal", "Histogram"]
-BB_SHEETS = ["BB_Ust", "BB_Orta", "BB_Alt"]
-RSI_SHEET = "RSI"
-DIOSC_SHEET = "DIOSC"
-HACIM_SHEETS = ["Hacim 20", "Hacim 50"]
-HISSE_VS_XU100_SHEET = "hisse vs xu100"
-HISSE_VS_SEKTOR_SHEET = "hisse vs sektor"
 MAX_BARS = 450
-
-SEARCH_DIRS = [
+SEARCH_DIRS = (
     Path("."),
     Path("inputs"),
     Path("artifacts/hisse_fiyat"),
     Path("artifacts/indikator_getiri_ciktilari"),
-]
+)
+IND_SHEETS = (
+    "EMA_23", "EMA_50", "EMA_100",
+    "MACD", "Sinyal", "Histogram",
+    "BB_Ust", "BB_Orta", "BB_Alt",
+    "RSI", "DIOSC", "Hacim 20", "Hacim 50",
+)
 
 
-def resolve_input_file(filename: str, env_var: str | None = None) -> Path:
+def resolve(name: str, env_var: str | None = None) -> Path:
     if env_var:
         env_val = os.environ.get(env_var)
         if env_val:
             p = Path(env_val)
             if p.exists():
                 return p
-            raise FileNotFoundError(f"'{env_var}' ile verilen dosya bulunamadı: {p}")
+            raise FileNotFoundError(f"{env_var}={p}")
 
-    candidates = [base / filename for base in SEARCH_DIRS]
-    for p in candidates:
+    for base in SEARCH_DIRS:
+        p = base / name
         if p.exists():
             return p
-    raise FileNotFoundError(f"'{filename}' bulunamadı. Kontrol edilen yollar: {candidates}")
+    raise FileNotFoundError(f"'{name}' bulunamadı.")
 
 
-def load_hisse_listesi(csv_filename: str = "dates.csv") -> list[str]:
-    candidates = [
-        Path("data") / csv_filename,
-        Path(csv_filename),
-        Path("inputs") / csv_filename,
-    ]
-    csv_path = next((p for p in candidates if p.exists()), None)
-    if csv_path is None:
-        raise FileNotFoundError(f"'{csv_filename}' bulunamadı. Kontrol edilen yollar: {candidates}")
+def load_hisseler(csv_name: str = "dates.csv") -> list[str]:
+    for base in (Path("data"), Path("."), Path("inputs")):
+        p = base / csv_name
+        if p.exists():
+            df = pd.read_csv(p, encoding="utf-8")
+            if df.shape[1] < 2:
+                raise ValueError(f"'{p}' içinde B sütunu bulunamadı.")
+            return list(dict.fromkeys(str(v).strip() for v in df.iloc[:, 1].dropna() if str(v).strip()))
+    raise FileNotFoundError(f"'{csv_name}' bulunamadı.")
 
-    df_csv = pd.read_csv(csv_path, encoding="utf-8")
-    if df_csv.shape[1] < 2:
-        raise ValueError(f"'{csv_path}' içinde B sütunu bulunamadı.")
 
-    hisseler: list[str] = []
-    seen: set[str] = set()
-    for val in df_csv.iloc[:, 1].dropna().tolist():
-        sym = str(val).strip()
-        if sym and sym not in seen:
-            seen.add(sym)
-            hisseler.append(sym)
-    return hisseler
+def num(s: pd.Series) -> pd.Series:
+    if s.dtype == object:
+        s = s.astype(str).str.strip().str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+    return pd.to_numeric(s, errors="coerce")
 
 
-def clean_num(series: pd.Series) -> pd.Series:
-    if series.dtype == object:
-        s = (
-            series.astype(str)
-            .str.strip()
-            .str.replace(".", "", regex=False)
-            .str.replace(",", ".", regex=False)
-        )
-        return pd.to_numeric(s, errors="coerce")
-    return pd.to_numeric(series, errors="coerce")
-
-
-def render_price_ema(task: tuple[str, pd.DataFrame]) -> str:
-    symbol, df = task
-    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
-    fig.patch.set_facecolor("#FFFFFF")
-    ax.set_facecolor("#FFFFFF")
-
-    # Sol (0) = en eski tarih, Sağ (N-1) = en yeni tarih
-    x = range(len(df))
-    ax.plot(x, df["EMA_100"], color="#D32F2F", linewidth=0.75, alpha=0.85)
-    ax.plot(x, df["EMA_50"], color="#2E7D32", linewidth=0.75, alpha=0.85)
-    ax.plot(x, df["EMA_23"], color="#7B1FA2", linewidth=0.70, alpha=0.85)
-    ax.plot(x, df["Kapanış"], color="#000000", linewidth=1.25)
-
-    ax.axis("off")
-    ax.margins(x=0.01, y=0.06)
-    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
-
-    out_path = FIYAT_EMA_OUT_DIR / f"{symbol}.png"
-    fig.savefig(out_path, dpi=100)
-    plt.close(fig)
-
-    with Image.open(out_path) as im:
-        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
-
-    return symbol
-
-
-def render_macd(task: tuple[str, pd.DataFrame]) -> str:
-    symbol, df = task
-    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
-    fig.patch.set_facecolor("#FFFFFF")
-    ax.set_facecolor("#FFFFFF")
-
-    x = range(len(df))
-    hist = df["Histogram"].fillna(0)
-    bar_colors = ["#66BB6A" if v >= 0 else "#EF9A9A" for v in hist]
-
-    ax.bar(x, hist, color=bar_colors, width=0.8, alpha=0.75, zorder=1)
-    ax.axhline(0, color="#757575", linewidth=0.65, alpha=0.85, zorder=2)
-    ax.plot(x, df["MACD"], color="#1565C0", linewidth=1.0, zorder=3)
-    ax.plot(x, df["Sinyal"], color="#D32F2F", linewidth=0.9, zorder=4)
-
-    ax.axis("off")
-    ax.margins(x=0.01, y=0.08)
-    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
-
-    out_path = MACD_OUT_DIR / f"{symbol}.png"
-    fig.savefig(out_path, dpi=100)
-    plt.close(fig)
-
-    with Image.open(out_path) as im:
-        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
-
-    return symbol
-
-
-def render_bollinger(task: tuple[str, pd.DataFrame]) -> str:
-    symbol, df = task
-    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
-    fig.patch.set_facecolor("#FFFFFF")
-    ax.set_facecolor("#FFFFFF")
-
-    x = range(len(df))
-    ax.plot(x, df["BB_Ust"], color="#1565C0", linewidth=0.75, alpha=0.85)
-    ax.plot(x, df["BB_Alt"], color="#1565C0", linewidth=0.75, alpha=0.85)
-    ax.plot(x, df["BB_Orta"], color="#D32F2F", linewidth=0.75, alpha=0.85)
-    ax.plot(x, df["Kapanış"], color="#000000", linewidth=1.25)
-
-    ax.axis("off")
-    ax.margins(x=0.01, y=0.06)
-    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
-
-    out_path = BOLLINGER_OUT_DIR / f"{symbol}.png"
-    fig.savefig(out_path, dpi=100)
-    plt.close(fig)
-
-    with Image.open(out_path) as im:
-        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
-
-    return symbol
-
-
-def render_rsi(task: tuple[str, pd.DataFrame]) -> str:
-    symbol, df = task
-    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
-    fig.patch.set_facecolor("#FFFFFF")
-    ax.set_facecolor("#FFFFFF")
-
-    ax.axhspan(30, 50, facecolor="#FCE4EC", alpha=0.95, zorder=1)
-    ax.axhspan(50, 70, facecolor="#E8F5E9", alpha=0.95, zorder=1)
-
-    ax.axhline(30, color="#E57373", linewidth=0.5, linestyle="--", alpha=0.7, zorder=2)
-    ax.axhline(50, color="#9E9E9E", linewidth=0.55, alpha=0.75, zorder=2)
-    ax.axhline(70, color="#81C784", linewidth=0.5, linestyle="--", alpha=0.7, zorder=2)
-
-    x = range(len(df))
-    ax.plot(x, df["RSI"], color="#7B1FA2", linewidth=1.15, zorder=3)
-
-    ax.set_ylim(0, 100)
-    ax.axis("off")
-    ax.margins(x=0.01, y=0)
-    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
-
-    out_path = RSI_OUT_DIR / f"{symbol}.png"
-    fig.savefig(out_path, dpi=100)
-    plt.close(fig)
-
-    with Image.open(out_path) as im:
-        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
-
-    return symbol
-
-
-def render_diosc(task: tuple[str, pd.DataFrame]) -> str:
-    symbol, df = task
-    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
-    fig.patch.set_facecolor("#FFFFFF")
-    ax.set_facecolor("#FFFFFF")
-
-    x = range(len(df))
-    vals = df["DIOSC"].fillna(0)
-    bar_colors = ["#2E7D32" if v >= 0 else "#D32F2F" for v in vals]
-
-    ax.bar(x, vals, color=bar_colors, width=0.8, alpha=0.85, zorder=1)
-    ax.axhline(0, color="#757575", linewidth=0.75, alpha=0.9, zorder=2)
-
-    ax.axis("off")
-    ax.margins(x=0.01, y=0.08)
-    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
-
-    out_path = DIOSC_OUT_DIR / f"{symbol}.png"
-    fig.savefig(out_path, dpi=100)
-    plt.close(fig)
-
-    with Image.open(out_path) as im:
-        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
-
-    return symbol
-
-
-def render_hacim(task: tuple[str, pd.DataFrame]) -> str:
-    symbol, df = task
-    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
-    fig.patch.set_facecolor("#FFFFFF")
-    ax.set_facecolor("#FFFFFF")
-
-    x = range(len(df))
-    ax.plot(x, df["Hacim50"], color="#D32F2F", linewidth=0.95, alpha=0.9)
-    ax.plot(x, df["Hacim20"], color="#2E7D32", linewidth=1.05, alpha=0.95)
-
-    ax.axis("off")
-    ax.margins(x=0.01, y=0.06)
-    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
-
-    out_path = HACIM_OUT_DIR / f"{symbol}.png"
-    fig.savefig(out_path, dpi=100)
-    plt.close(fig)
-
-    with Image.open(out_path) as im:
-        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
-
-    return symbol
-
-
-def _render_four_band_chart(symbol: str, values: pd.Series, out_dir: Path) -> str:
-    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
-    fig.patch.set_facecolor("#FFFFFF")
-    ax.set_facecolor("#FFFFFF")
-
-    ax.axhspan(0, 25, facecolor="#FCE4EC", alpha=0.95, zorder=1)
-    ax.axhspan(25, 50, facecolor="#E3F2FD", alpha=0.95, zorder=1)
-    ax.axhspan(50, 75, facecolor="#FCE4EC", alpha=0.95, zorder=1)
-    ax.axhspan(75, 100, facecolor="#E3F2FD", alpha=0.95, zorder=1)
-
-    ax.axhline(25, color="#9E9E9E", linewidth=0.45, linestyle="--", alpha=0.65, zorder=2)
-    ax.axhline(50, color="#757575", linewidth=0.55, alpha=0.75, zorder=2)
-    ax.axhline(75, color="#9E9E9E", linewidth=0.45, linestyle="--", alpha=0.65, zorder=2)
-
-    x = range(len(values))
-    ax.plot(x, values, color="#000000", linewidth=1.15, zorder=3)
-
-    ax.set_ylim(0, 100)
-    ax.axis("off")
-    ax.margins(x=0.01, y=0)
-    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
-
-    out_path = out_dir / f"{symbol}.png"
-    fig.savefig(out_path, dpi=100)
-    plt.close(fig)
-
-    with Image.open(out_path) as im:
-        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
-
-    return symbol
-
-
-def render_hisse_vs_xu100(task: tuple[str, pd.DataFrame]) -> str:
-    symbol, df = task
-    return _render_four_band_chart(symbol, df["deger"], HISSE_VS_XU100_OUT_DIR)
-
-
-def render_hisse_vs_sektor(task: tuple[str, pd.DataFrame]) -> str:
-    symbol, df = task
-    return _render_four_band_chart(symbol, df["deger"], HISSE_VS_SEKTOR_OUT_DIR)
-
-
-def _read_sheet_ltr(xls: pd.ExcelFile, sheet_name: str) -> pd.DataFrame:
-    df = pd.read_excel(xls, sheet_name=sheet_name, index_col=0)
+def load_ltr(xls: pd.ExcelFile, sheet: str) -> pd.DataFrame | None:
+    if sheet not in xls.sheet_names:
+        return None
+    df = pd.read_excel(xls, sheet_name=sheet, index_col=0)
     df.columns = df.columns.astype(str).str.strip()
     return df.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
 
 
-def build_tasks() -> tuple[
-    list[tuple[str, pd.DataFrame]],
-    list[tuple[str, pd.DataFrame]],
-    list[tuple[str, pd.DataFrame]],
-    list[tuple[str, pd.DataFrame]],
-    list[tuple[str, pd.DataFrame]],
-    list[tuple[str, pd.DataFrame]],
-    list[tuple[str, pd.DataFrame]],
-    list[tuple[str, pd.DataFrame]],
-]:
-    takip_hisseler = load_hisse_listesi("dates.csv")
-    fiyat_file = resolve_input_file("hisse_fiyat.xlsx", "HISSE_XLSX")
-    ind_file = resolve_input_file("hisse_indikator.xlsx", "HISSE_INDIKATOR_XLSX")
+def save_png(fig, path: Path) -> None:
+    fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
+    fig.savefig(path, dpi=100)
+    plt.close(fig)
+    with Image.open(path) as im:
+        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(path, optimize=True)
 
-    with pd.ExcelFile(fiyat_file) as xls_fiyat:
-        fiyat_sheets = set(xls_fiyat.sheet_names)
-        price_sheet = PRICE_SHEET if PRICE_SHEET in fiyat_sheets else xls_fiyat.sheet_names[0]
-        df_close_ltr = _read_sheet_ltr(xls_fiyat, price_sheet)
 
-    ema_dfs_ltr: dict[str, pd.DataFrame] = {}
-    macd_dfs_ltr: dict[str, pd.DataFrame] = {}
-    bb_dfs_ltr: dict[str, pd.DataFrame] = {}
-    hacim_dfs_ltr: dict[str, pd.DataFrame] = {}
-    df_rsi_ltr: pd.DataFrame | None = None
-    df_diosc_ltr: pd.DataFrame | None = None
+def render(job: tuple[str, str, pd.DataFrame]) -> tuple[str, str]:
+    kind, sym, df = job
+    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
+    fig.patch.set_facecolor("#FFFFFF")
+    ax.set_facecolor("#FFFFFF")
+    x = range(len(df))
 
-    with pd.ExcelFile(ind_file) as xls:
-        available_sheets = set(xls.sheet_names)
+    if kind == "fiyat_ema":
+        for c, col, lw in (
+            ("#D32F2F", "EMA_100", 0.75),
+            ("#2E7D32", "EMA_50", 0.75),
+            ("#7B1FA2", "EMA_23", 0.70),
+            ("#000000", "Kapanış", 1.25),
+        ):
+            ax.plot(x, df[col], color=c, lw=lw, alpha=0.85 if col != "Kapanış" else 1.0)
+    elif kind == "macd":
+        h = df["Histogram"].fillna(0)
+        ax.bar(x, h, color=["#66BB6A" if v >= 0 else "#EF9A9A" for v in h], width=0.8, alpha=0.75, zorder=1)
+        ax.axhline(0, color="#757575", lw=0.65, alpha=0.85, zorder=2)
+        ax.plot(x, df["MACD"], color="#1565C0", lw=1.0, zorder=3)
+        ax.plot(x, df["Sinyal"], color="#D32F2F", lw=0.9, zorder=4)
+    elif kind == "bollinger":
+        for c, col, lw in (
+            ("#1565C0", "BB_Ust", 0.75),
+            ("#1565C0", "BB_Alt", 0.75),
+            ("#D32F2F", "BB_Orta", 0.75),
+            ("#000000", "Kapanış", 1.25),
+        ):
+            ax.plot(x, df[col], color=c, lw=lw, alpha=0.85 if col != "Kapanış" else 1.0)
+    elif kind == "rsi":
+        ax.axhspan(30, 50, fc="#FCE4EC", alpha=0.95, zorder=1)
+        ax.axhspan(50, 70, fc="#E8F5E9", alpha=0.95, zorder=1)
+        for y, ls in ((30, "--"), (50, "-"), (70, "--")):
+            ax.axhline(y, color="#9E9E9E", lw=0.5, ls=ls, alpha=0.75, zorder=2)
+        ax.plot(x, df["RSI"], color="#7B1FA2", lw=1.15, zorder=3)
+        ax.set_ylim(0, 100)
+    elif kind == "diosc":
+        v = df["DIOSC"].fillna(0)
+        ax.bar(x, v, color=["#2E7D32" if i >= 0 else "#D32F2F" for i in v], width=0.8, alpha=0.85, zorder=1)
+        ax.axhline(0, color="#757575", lw=0.75, alpha=0.9, zorder=2)
+    elif kind == "hacim":
+        ax.plot(x, df["Hacim50"], color="#D32F2F", lw=0.95, alpha=0.9)
+        ax.plot(x, df["Hacim20"], color="#2E7D32", lw=1.05, alpha=0.95)
+    elif kind in ("hisse_vs_xu100", "hisse_vs_sektor"):
+        for y0, y1, fc in ((0, 25, "#FCE4EC"), (25, 50, "#E3F2FD"), (50, 75, "#FCE4EC"), (75, 100, "#E3F2FD")):
+            ax.axhspan(y0, y1, fc=fc, alpha=0.95, zorder=1)
+        for y, ls in ((25, "--"), (50, "-"), (75, "--")):
+            ax.axhline(y, color="#757575", lw=0.5, ls=ls, alpha=0.7, zorder=2)
+        ax.plot(x, df["deger"], color="#000000", lw=1.15, zorder=3)
+        ax.set_ylim(0, 100)
 
-        for sheet in EMA_SHEETS:
-            if sheet in available_sheets:
-                ema_dfs_ltr[sheet] = _read_sheet_ltr(xls, sheet)
-
-        for sheet in MACD_SHEETS:
-            if sheet in available_sheets:
-                macd_dfs_ltr[sheet] = _read_sheet_ltr(xls, sheet)
-
-        for sheet in BB_SHEETS:
-            if sheet in available_sheets:
-                bb_dfs_ltr[sheet] = _read_sheet_ltr(xls, sheet)
-
-        for sheet in HACIM_SHEETS:
-            if sheet in available_sheets:
-                hacim_dfs_ltr[sheet] = _read_sheet_ltr(xls, sheet)
-
-        if RSI_SHEET in available_sheets:
-            df_rsi_ltr = _read_sheet_ltr(xls, RSI_SHEET)
-
-        if DIOSC_SHEET in available_sheets:
-            df_diosc_ltr = _read_sheet_ltr(xls, DIOSC_SHEET)
-
-    # Fiyat + EMA görevleri
-    ema_tasks: list[tuple[str, pd.DataFrame]] = []
-    for sym in takip_hisseler:
-        if sym not in df_close_ltr.columns:
-            continue
-        if not all(sheet in ema_dfs_ltr and sym in ema_dfs_ltr[sheet].columns for sheet in EMA_SHEETS):
-            continue
-
-        data = {"Kapanış": clean_num(df_close_ltr[sym])}
-        for sheet in EMA_SHEETS:
-            data[sheet] = clean_num(ema_dfs_ltr[sheet][sym])
-
-        df_sym = pd.DataFrame(data).dropna(how="all").reset_index(drop=True)
-        if not df_sym.empty:
-            ema_tasks.append((sym, df_sym))
-
-    # MACD + Sinyal + Histogram görevleri
-    macd_tasks: list[tuple[str, pd.DataFrame]] = []
-    if all(s in macd_dfs_ltr for s in MACD_SHEETS):
-        for sym in takip_hisseler:
-            if not all(sym in macd_dfs_ltr[s].columns for s in MACD_SHEETS):
-                continue
-
-            data = {
-                "MACD": clean_num(macd_dfs_ltr["MACD"][sym]),
-                "Sinyal": clean_num(macd_dfs_ltr["Sinyal"][sym]),
-                "Histogram": clean_num(macd_dfs_ltr["Histogram"][sym]),
-            }
-            df_sym = pd.DataFrame(data).dropna(how="all").reset_index(drop=True)
-            if not df_sym.empty:
-                macd_tasks.append((sym, df_sym))
-
-    # Fiyat + Bollinger Bantları görevleri
-    bb_tasks: list[tuple[str, pd.DataFrame]] = []
-    if all(s in bb_dfs_ltr for s in BB_SHEETS):
-        for sym in takip_hisseler:
-            if sym not in df_close_ltr.columns:
-                continue
-            if not all(sym in bb_dfs_ltr[s].columns for s in BB_SHEETS):
-                continue
-
-            data = {"Kapanış": clean_num(df_close_ltr[sym])}
-            for sheet in BB_SHEETS:
-                data[sheet] = clean_num(bb_dfs_ltr[sheet][sym])
-
-            df_sym = pd.DataFrame(data).dropna(how="all").reset_index(drop=True)
-            if not df_sym.empty:
-                bb_tasks.append((sym, df_sym))
-
-    # RSI görevleri
-    rsi_tasks: list[tuple[str, pd.DataFrame]] = []
-    if df_rsi_ltr is not None:
-        for sym in takip_hisseler:
-            if sym not in df_rsi_ltr.columns:
-                continue
-            df_sym = pd.DataFrame({"RSI": clean_num(df_rsi_ltr[sym])}).dropna(how="all").reset_index(drop=True)
-            if not df_sym.empty:
-                rsi_tasks.append((sym, df_sym))
-
-    # DIOSC görevleri
-    diosc_tasks: list[tuple[str, pd.DataFrame]] = []
-    if df_diosc_ltr is not None:
-        for sym in takip_hisseler:
-            if sym not in df_diosc_ltr.columns:
-                continue
-            df_sym = pd.DataFrame({"DIOSC": clean_num(df_diosc_ltr[sym])}).dropna(how="all").reset_index(drop=True)
-            if not df_sym.empty:
-                diosc_tasks.append((sym, df_sym))
-
-    # Hacim 20 + Hacim 50 görevleri
-    hacim_tasks: list[tuple[str, pd.DataFrame]] = []
-    if all(s in hacim_dfs_ltr for s in HACIM_SHEETS):
-        for sym in takip_hisseler:
-            if not all(sym in hacim_dfs_ltr[s].columns for s in HACIM_SHEETS):
-                continue
-
-            data = {
-                "Hacim20": clean_num(hacim_dfs_ltr["Hacim 20"][sym]),
-                "Hacim50": clean_num(hacim_dfs_ltr["Hacim 50"][sym]),
-            }
-            df_sym = pd.DataFrame(data).dropna(how="all").reset_index(drop=True)
-            if not df_sym.empty:
-                hacim_tasks.append((sym, df_sym))
-
-    # hisse_pazar_sektor_dolasim.xlsx görevleri (hisse vs xu100 & hisse vs sektor)
-    hisse_xu100_tasks: list[tuple[str, pd.DataFrame]] = []
-    hisse_sektor_tasks: list[tuple[str, pd.DataFrame]] = []
-    try:
-        ek_file = resolve_input_file("hisse_pazar_sektor_dolasim.xlsx", "KIYAS_XLSX")
-        with pd.ExcelFile(ek_file) as xls_ek:
-            ek_sheets = set(xls_ek.sheet_names)
-
-            if HISSE_VS_XU100_SHEET in ek_sheets:
-                df_hxu_ltr = _read_sheet_ltr(xls_ek, HISSE_VS_XU100_SHEET)
-                for sym in takip_hisseler:
-                    if sym not in df_hxu_ltr.columns:
-                        continue
-                    df_sym = (
-                        pd.DataFrame({"deger": clean_num(df_hxu_ltr[sym])})
-                        .dropna(how="all")
-                        .reset_index(drop=True)
-                    )
-                    if not df_sym.empty:
-                        hisse_xu100_tasks.append((sym, df_sym))
-
-            if HISSE_VS_SEKTOR_SHEET in ek_sheets:
-                df_hsek_ltr = _read_sheet_ltr(xls_ek, HISSE_VS_SEKTOR_SHEET)
-                for sym in takip_hisseler:
-                    if sym not in df_hsek_ltr.columns:
-                        continue
-                    df_sym = (
-                        pd.DataFrame({"deger": clean_num(df_hsek_ltr[sym])})
-                        .dropna(how="all")
-                        .reset_index(drop=True)
-                    )
-                    if not df_sym.empty:
-                        hisse_sektor_tasks.append((sym, df_sym))
-    except FileNotFoundError:
-        print("⚠️ 'hisse_pazar_sektor_dolasim.xlsx' bulunamadı; hisse vs xu100 / hisse vs sektor PNG'leri atlandı.")
-
-    return (
-        ema_tasks,
-        macd_tasks,
-        bb_tasks,
-        rsi_tasks,
-        diosc_tasks,
-        hacim_tasks,
-        hisse_xu100_tasks,
-        hisse_sektor_tasks,
+    ax.axis("off")
+    ax.margins(
+        x=0.01,
+        y=0.06 if kind in ("fiyat_ema", "bollinger", "hacim") else (0.0 if kind in ("rsi", "hisse_vs_xu100", "hisse_vs_sektor") else 0.08),
     )
+    save_png(fig, DIRS[kind] / f"{sym}.png")
+    return kind, sym
 
 
 def main() -> None:
-    (
-        ema_tasks,
-        macd_tasks,
-        bb_tasks,
-        rsi_tasks,
-        diosc_tasks,
-        hacim_tasks,
-        hisse_xu100_tasks,
-        hisse_sektor_tasks,
-    ) = build_tasks()
-    print(
-        f"Fiyat/EMA: {len(ema_tasks)} | "
-        f"MACD: {len(macd_tasks)} | "
-        f"Bollinger: {len(bb_tasks)} | "
-        f"RSI: {len(rsi_tasks)} | "
-        f"DIOSC: {len(diosc_tasks)} | "
-        f"Hacim: {len(hacim_tasks)} | "
-        f"Hisse vs XU100: {len(hisse_xu100_tasks)} | "
-        f"Hisse vs Sektör: {len(hisse_sektor_tasks)}"
-    )
+    hisseler = load_hisseler("dates.csv")
+    fiyat_file = resolve("hisse_fiyat.xlsx", "HISSE_XLSX")
+    ind_file = resolve("hisse_indikator.xlsx", "HISSE_INDIKATOR_XLSX")
 
-    if ema_tasks:
-        with ProcessPoolExecutor() as pool:
-            done_ema = list(pool.map(render_price_ema, ema_tasks))
-        print(f"✅ {len(done_ema)} adet Fiyat/EMA PNG '{FIYAT_EMA_OUT_DIR}' klasörüne yazıldı.")
+    with pd.ExcelFile(fiyat_file) as xf:
+        close_sheet = "Kapanış" if "Kapanış" in xf.sheet_names else xf.sheet_names[0]
+        close = load_ltr(xf, close_sheet)
+    if close is None:
+        raise RuntimeError(f"'{fiyat_file}' içinde kapanış sayfası okunamadı.")
 
-    if macd_tasks:
-        with ProcessPoolExecutor() as pool:
-            done_macd = list(pool.map(render_macd, macd_tasks))
-        print(f"✅ {len(done_macd)} adet MACD PNG '{MACD_OUT_DIR}' klasörüne yazıldı.")
+    with pd.ExcelFile(ind_file) as xi:
+        ind = {s: load_ltr(xi, s) for s in IND_SHEETS}
 
-    if bb_tasks:
-        with ProcessPoolExecutor() as pool:
-            done_bb = list(pool.map(render_bollinger, bb_tasks))
-        print(f"✅ {len(done_bb)} adet Bollinger PNG '{BOLLINGER_OUT_DIR}' klasörüne yazıldı.")
+    hxu = hsek = None
+    try:
+        kiyas_file = resolve("hisse_pazar_sektor_dolasim.xlsx", "KIYAS_XLSX")
+        with pd.ExcelFile(kiyas_file) as xe:
+            hxu = load_ltr(xe, "hisse vs xu100")
+            hsek = load_ltr(xe, "hisse vs sektor")
+    except FileNotFoundError:
+        print("⚠️ 'hisse_pazar_sektor_dolasim.xlsx' bulunamadı; hisse vs xu100 / hisse vs sektor PNG'leri atlandı.")
 
-    if rsi_tasks:
-        with ProcessPoolExecutor() as pool:
-            done_rsi = list(pool.map(render_rsi, rsi_tasks))
-        print(f"✅ {len(done_rsi)} adet RSI PNG '{RSI_OUT_DIR}' klasörüne yazıldı.")
+    jobs: list[tuple[str, str, pd.DataFrame]] = []
 
-    if diosc_tasks:
-        with ProcessPoolExecutor() as pool:
-            done_diosc = list(pool.map(render_diosc, diosc_tasks))
-        print(f"✅ {len(done_diosc)} adet DIOSC PNG '{DIOSC_OUT_DIR}' klasörüne yazıldı.")
+    def pack(kind: str, sym: str, mapping: dict[str, pd.DataFrame | None]) -> None:
+        if any(df is None or sym not in df.columns for df in mapping.values()):
+            return
+        d = pd.DataFrame({out_col: num(df[sym]) for out_col, df in mapping.items()}).dropna(how="all").reset_index(drop=True)
+        if not d.empty:
+            jobs.append((kind, sym, d))
 
-    if hacim_tasks:
-        with ProcessPoolExecutor() as pool:
-            done_hacim = list(pool.map(render_hacim, hacim_tasks))
-        print(f"✅ {len(done_hacim)} adet Hacim PNG '{HACIM_OUT_DIR}' klasörüne yazıldı.")
+    for sym in hisseler:
+        pack("fiyat_ema", sym, {"Kapanış": close, "EMA_23": ind["EMA_23"], "EMA_50": ind["EMA_50"], "EMA_100": ind["EMA_100"]})
+        pack("macd", sym, {"MACD": ind["MACD"], "Sinyal": ind["Sinyal"], "Histogram": ind["Histogram"]})
+        pack("bollinger", sym, {"Kapanış": close, "BB_Ust": ind["BB_Ust"], "BB_Orta": ind["BB_Orta"], "BB_Alt": ind["BB_Alt"]})
+        pack("rsi", sym, {"RSI": ind["RSI"]})
+        pack("diosc", sym, {"DIOSC": ind["DIOSC"]})
+        pack("hacim", sym, {"Hacim20": ind["Hacim 20"], "Hacim50": ind["Hacim 50"]})
+        pack("hisse_vs_xu100", sym, {"deger": hxu})
+        pack("hisse_vs_sektor", sym, {"deger": hsek})
 
-    if hisse_xu100_tasks:
-        with ProcessPoolExecutor() as pool:
-            done_hxu = list(pool.map(render_hisse_vs_xu100, hisse_xu100_tasks))
-        print(f"✅ {len(done_hxu)} adet Hisse vs XU100 PNG '{HISSE_VS_XU100_OUT_DIR}' klasörüne yazıldı.")
+    counts = {k: sum(kind == k for kind, _, _ in jobs) for k in KINDS}
+    print(" | ".join(f"{k}: {v}" for k, v in counts.items()))
+    if not jobs:
+        raise RuntimeError("0 PNG görevi üretildi")
 
-    if hisse_sektor_tasks:
-        with ProcessPoolExecutor() as pool:
-            done_hsek = list(pool.map(render_hisse_vs_sektor, hisse_sektor_tasks))
-        print(f"✅ {len(done_hsek)} adet Hisse vs Sektör PNG '{HISSE_VS_SEKTOR_OUT_DIR}' klasörüne yazıldı.")
+    with ProcessPoolExecutor() as pool:
+        done = list(pool.map(render, jobs))
+
+    for k in KINDS:
+        n = sum(kind == k for kind, _ in done)
+        if n:
+            print(f"✅ {n} adet {k} PNG '{DIRS[k]}' klasörüne yazıldı.")
 
 
 if __name__ == "__main__":
