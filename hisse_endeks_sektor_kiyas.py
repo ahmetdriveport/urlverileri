@@ -46,7 +46,12 @@ def oku_fiyat_xlsx(path: str, sheet_name: str = "Kapanış") -> pd.DataFrame:
         df = df.rename(columns={tarih_col: "Tarih"})
 
     df["Tarih"] = pd.to_datetime(df["Tarih"], dayfirst=True, errors="coerce")
-    df = df.dropna(subset=["Tarih"]).sort_values("Tarih").drop_duplicates("Tarih", keep="last")
+    df = (
+        df.dropna(subset=["Tarih"])
+        .sort_values("Tarih", kind="mergesort")
+        .drop_duplicates("Tarih", keep="last")
+        .reset_index(drop=True)
+    )
 
     rename_map = {}
     for c in df.columns:
@@ -61,15 +66,15 @@ def oku_fiyat_xlsx(path: str, sheet_name: str = "Kapanış") -> pd.DataFrame:
 
 def scale_series_0_100(series: pd.Series) -> pd.Series:
     """Bir seriyi kendi min-max aralığına göre 0-100 ölçekler."""
-    num = pd.to_numeric(series, errors="coerce")
+    num = pd.to_numeric(series, errors="coerce").reset_index(drop=True)
     valid = num.dropna()
     if valid.empty:
-        return pd.Series([""] * len(series), index=series.index)
+        return pd.Series([""] * len(num))
 
     min_val = valid.min()
     max_val = valid.max()
     if pd.isna(min_val) or pd.isna(max_val) or max_val == min_val:
-        return pd.Series([""] * len(series), index=series.index)
+        return pd.Series([""] * len(num))
 
     scaled = ((num - min_val) / (max_val - min_val)) * 100.0
     return scaled.apply(lambda x: round(float(x), 2) if pd.notna(x) else "")
@@ -77,8 +82,9 @@ def scale_series_0_100(series: pd.Series) -> pd.Series:
 
 def format_tarih_desc(df_series: pd.DataFrame, df_scaled: pd.DataFrame) -> pd.DataFrame:
     """Ölçeklenmiş tabloyu Tarih sütununa göre yeni -> eski sıralar ve DD.MM.YYYY yapar."""
-    tarih_dt = pd.to_datetime(df_series["Tarih"], errors="coerce")
-    out = df_scaled.copy()
+    df_s = df_series.reset_index(drop=True)
+    out = df_scaled.reset_index(drop=True).copy()
+    tarih_dt = pd.to_datetime(df_s["Tarih"], errors="coerce")
     out["_tarih_dt"] = tarih_dt
     out = out.sort_values("_tarih_dt", ascending=False, na_position="last", kind="mergesort")
     out["Tarih"] = out["_tarih_dt"].dt.strftime("%d.%m.%Y").fillna("")
@@ -196,14 +202,21 @@ def main():
         if "XU100" not in df_endeks.columns:
             raise ValueError("endeks_fiyat.xlsx içinde XU100 sütunu bulunamadı.")
         df_xu100 = df_endeks[["Tarih", "XU100"]]
-        df_merge = pd.merge(df_hisse, df_xu100, on="Tarih", how="inner")
+        df_merge = (
+            pd.merge(df_hisse, df_xu100, on="Tarih", how="inner")
+            .sort_values("Tarih", kind="mergesort")
+            .reset_index(drop=True)
+        )
 
         calc_dict = {
             c: (df_merge[c] / df_merge["XU100"]) * 10000
             for c in df_hisse.columns
             if c != "Tarih"
         }
-        df_kiyas = pd.concat([df_merge[["Tarih"]], pd.DataFrame(calc_dict)], axis=1)
+        df_kiyas = pd.concat(
+            [df_merge[["Tarih"]].reset_index(drop=True), pd.DataFrame(calc_dict).reset_index(drop=True)],
+            axis=1,
+        )
 
         df_kiyas_scaled = pd.DataFrame({"Tarih": df_kiyas["Tarih"]})
         for c in df_kiyas.columns[1:]:
@@ -225,15 +238,16 @@ def main():
                         df_hisse[["Tarih", c]],
                         df_endeks[["Tarih", s]],
                         on="Tarih",
-                        how="inner",
-                    )
-                    aligned_h = pd.merge(df_hisse[["Tarih"]], df_m[["Tarih", c]], on="Tarih", how="left")
-                    aligned_s = pd.merge(df_hisse[["Tarih"]], df_m[["Tarih", s]], on="Tarih", how="left")
-                    calc_sektor[c] = (aligned_h[c] / aligned_s[s]) * 10000
+                        how="left",
+                    ).reset_index(drop=True)
+                    calc_sektor[c] = (df_m[c] / df_m[s]) * 10000
                 else:
-                    calc_sektor[c] = np.nan
+                    calc_sektor[c] = pd.Series([np.nan] * len(df_hisse))
 
-        df_sektor_kiyas = pd.concat([df_hisse[["Tarih"]], pd.DataFrame(calc_sektor)], axis=1)
+        df_sektor_kiyas = pd.concat(
+            [df_hisse[["Tarih"]].reset_index(drop=True), pd.DataFrame(calc_sektor).reset_index(drop=True)],
+            axis=1,
+        )
 
         df_sektor_kiyas_scaled = pd.DataFrame({"Tarih": df_sektor_kiyas["Tarih"]})
         for c in df_sektor_kiyas.columns[1:]:
@@ -245,11 +259,14 @@ def main():
         for s in df_endeks.columns:
             if s != "Tarih":
                 if s == "XU100":
-                    calc_sektorxu[s] = pd.Series([100.0] * len(df_endeks), index=df_endeks.index)
+                    calc_sektorxu[s] = pd.Series([100.0] * len(df_endeks))
                 else:
                     calc_sektorxu[s] = (df_endeks[s] / df_endeks["XU100"]) * 100
 
-        df_sektorxu = pd.concat([df_endeks[["Tarih"]], pd.DataFrame(calc_sektorxu)], axis=1)
+        df_sektorxu = pd.concat(
+            [df_endeks[["Tarih"]].reset_index(drop=True), pd.DataFrame(calc_sektorxu).reset_index(drop=True)],
+            axis=1,
+        )
 
         df_sektorxu_scaled = pd.DataFrame({"Tarih": df_sektorxu["Tarih"]})
         for c in df_sektorxu.columns[1:]:
