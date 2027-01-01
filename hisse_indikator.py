@@ -1,7 +1,12 @@
+import os
+import tempfile
 import traceback
 import pandas as pd
 import numpy as np
 import yaml
+
+IN_XLSX = os.environ.get("HISSE_XLSX", "hisse_fiyat.xlsx")
+OUT_XLSX = os.environ.get("HISSE_INDIKATOR_XLSX", "hisse_indikator.xlsx")
 
 
 def clean_numeric_series(s):
@@ -183,9 +188,37 @@ def yukle_ayarlar(path="data/indicators.yaml"):
     return tanimlar
 
 
+def xlsx_atomik_kaydet(out_xlsx, sayfa_df):
+    klasor = os.path.dirname(os.path.abspath(out_xlsx))
+    os.makedirs(klasor, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="wb", dir=klasor, prefix=".tmp_", suffix=".xlsx", delete=False
+    ) as tmp:
+        tmp_path = tmp.name
+    try:
+        with pd.ExcelWriter(tmp_path, engine="openpyxl", mode="w") as w:
+            for sa, sd in sayfa_df.items():
+                df_out = pd.concat(sd.values(), axis=1)
+                df_out.columns = list(sd.keys())
+                df_out.index.name = "Tarih"
+                df_out = df_out.sort_index(ascending=False)
+                df_out.index = pd.to_datetime(
+                    df_out.index, dayfirst=True, errors="coerce"
+                ).strftime("%d.%m.%Y")
+                df_out.to_excel(w, sheet_name=sa)
+        os.replace(tmp_path, out_xlsx)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+
 def main():
     try:
-        xls = pd.ExcelFile("fiyat.xlsx")
+        if not os.path.exists(IN_XLSX):
+            raise FileNotFoundError(f"Kaynak Excel bulunamadı: {IN_XLSX}")
+
+        xls = pd.ExcelFile(IN_XLSX)
         dfc = pd.read_excel(xls, "Kapanış", index_col=0)
         dfh = pd.read_excel(xls, "Yüksek", index_col=0)
         dfl = pd.read_excel(xls, "Düşük", index_col=0)
@@ -200,7 +233,17 @@ def main():
         if not dfv.empty:
             dfv.index = pd.to_datetime(dfv.index, dayfirst=True, errors="raise")
         master = dfc.index.sort_values(ascending=True)
-        semboller = pd.read_csv("data/dates.csv", encoding="utf-8").iloc[:, 1].dropna().unique().tolist()
+
+        semboller = (
+            pd.read_csv("data/dates.csv", encoding="utf-8", dtype=str)
+            .iloc[:, 1]
+            .dropna()
+            .astype(str)
+            .str.strip()
+            .str.upper()
+        )
+        semboller = [s for s in semboller.unique().tolist() if s]
+
         ayarlar = yukle_ayarlar()
         sayfa_df = {}
         for s in semboller:
@@ -222,19 +265,14 @@ def main():
                     sayfa_df[sa][s] = al[s]
             except Exception as e_item:
                 print(f"⚠️ {s} atlandı: {e_item}")
-        with pd.ExcelWriter("indicators.xlsx", engine="openpyxl", mode="w") as w:
-            for sa, sd in sayfa_df.items():
-                df_out = pd.concat(sd.values(), axis=1)
-                df_out.columns = list(sd.keys())
-                df_out.index.name = "Tarih"
-                df_out = df_out.sort_index(ascending=False)
-                df_out.index = pd.to_datetime(
-                    df_out.index, dayfirst=True, errors="coerce"
-                ).strftime("%d.%m.%Y")
-                df_out.to_excel(w, sheet_name=sa)
-        print("✅ indicators.xlsx oluşturuldu")
+
+        if not sayfa_df:
+            raise ValueError("Hiçbir sembol için indikatör üretilemedi.")
+
+        xlsx_atomik_kaydet(OUT_XLSX, sayfa_df)
+        print(f"✅ {OUT_XLSX} oluşturuldu (kaynak: {IN_XLSX})")
     except Exception as e:
-        print(f"❌ indicators.xlsx oluşturulamadı: {e}")
+        print(f"❌ {OUT_XLSX} oluşturulamadı: {e}")
         print(traceback.format_exc())
 
 
