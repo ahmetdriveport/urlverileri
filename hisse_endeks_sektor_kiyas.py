@@ -34,10 +34,23 @@ def parse_sayi(val):
         return np.nan
 
 
+def dosya_yolu_bul(path: str) -> str:
+    adaylar = [path]
+    base_dir = os.path.dirname(path) or "."
+    target_name = os.path.basename(path)
+    if os.path.isdir(base_dir):
+        for root, _, files in os.walk(base_dir):
+            if target_name in files:
+                adaylar.append(os.path.join(root, target_name))
+    for p in adaylar:
+        if os.path.exists(p):
+            return p
+    raise FileNotFoundError(f"Kaynak Excel bulunamadı: {path}")
+
+
 def oku_fiyat_xlsx(path: str, sheet_name: str = "Kapanış") -> pd.DataFrame:
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"Kaynak Excel bulunamadı: {path}")
-    xls = pd.ExcelFile(path)
+    gercek_yol = dosya_yolu_bul(path)
+    xls = pd.ExcelFile(gercek_yol)
     hedef = sheet_name if sheet_name in xls.sheet_names else xls.sheet_names[0]
     df = pd.read_excel(xls, sheet_name=hedef)
 
@@ -64,8 +77,22 @@ def oku_fiyat_xlsx(path: str, sheet_name: str = "Kapanış") -> pd.DataFrame:
     return df
 
 
+def oku_sektor_xlsx(path: str, sheet_name: str = "SektorPazar") -> pd.DataFrame:
+    gercek_yol = dosya_yolu_bul(path)
+    xls = pd.ExcelFile(gercek_yol)
+    hedef = sheet_name if sheet_name in xls.sheet_names else xls.sheet_names[0]
+    df = pd.read_excel(xls, sheet_name=hedef)
+    df.columns = [str(c).strip() for c in df.columns]
+
+    hisse_col = next((c for c in df.columns if c.lower() == "hisse"), None)
+    sektor_col = next((c for c in df.columns if c.lower() in {"sektör", "sektor"}), None)
+    if not hisse_col or not sektor_col:
+        raise ValueError(f"SektorPazar dosyasında Hisse/Sektör sütunları bulunamadı: {list(df.columns)}")
+
+    return df.rename(columns={hisse_col: "Hisse", sektor_col: "Sektör"})
+
+
 def scale_series_0_100(series: pd.Series) -> pd.Series:
-    """Bir seriyi kendi min-max aralığına göre 0-100 ölçekler."""
     num = pd.to_numeric(series, errors="coerce").reset_index(drop=True)
     valid = num.dropna()
     if valid.empty:
@@ -81,7 +108,6 @@ def scale_series_0_100(series: pd.Series) -> pd.Series:
 
 
 def format_tarih_desc(df_series: pd.DataFrame, df_scaled: pd.DataFrame) -> pd.DataFrame:
-    """Ölçeklenmiş tabloyu Tarih sütununa göre yeni -> eski sıralar ve DD.MM.YYYY yapar."""
     df_s = df_series.reset_index(drop=True)
     out = df_scaled.reset_index(drop=True).copy()
     tarih_dt = pd.to_datetime(df_s["Tarih"], errors="coerce")
@@ -92,7 +118,6 @@ def format_tarih_desc(df_series: pd.DataFrame, df_scaled: pd.DataFrame) -> pd.Da
 
 
 def calc_last_konum_0_100(df_series: pd.DataFrame, col: str, latest_date: pd.Timestamp):
-    """Verilen seride son tarihin kendi min-max aralığına göre 0-100 konumunu döndürür."""
     if col not in df_series.columns:
         return ""
     series = pd.to_numeric(df_series[col], errors="coerce").dropna()
@@ -196,9 +221,8 @@ def main():
     try:
         df_hisse = oku_fiyat_xlsx(path_hisse, sheet_name="Kapanış")
         df_endeks = oku_fiyat_xlsx(path_endeks, sheet_name="Kapanış")
-        df_sektor_map = pd.read_excel(path_sektor, sheet_name="SektorPazar")
+        df_sektor_map = oku_sektor_xlsx(path_sektor, sheet_name="SektorPazar")
 
-        # 1. hisse vs xu100
         if "XU100" not in df_endeks.columns:
             raise ValueError("endeks_fiyat.xlsx içinde XU100 sütunu bulunamadı.")
         df_xu100 = df_endeks[["Tarih", "XU100"]]
@@ -223,7 +247,6 @@ def main():
             df_kiyas_scaled[c] = scale_series_0_100(df_kiyas[c])
         df_kiyas_out = format_tarih_desc(df_kiyas, df_kiyas_scaled)
 
-        # 2. hisse vs sektor
         sektor_map = {
             str(h).strip().upper(): str(s).strip().upper()
             for h, s in zip(df_sektor_map["Hisse"], df_sektor_map["Sektör"])
@@ -254,7 +277,6 @@ def main():
             df_sektor_kiyas_scaled[c] = scale_series_0_100(df_sektor_kiyas[c])
         df_sektor_kiyas_out = format_tarih_desc(df_sektor_kiyas, df_sektor_kiyas_scaled)
 
-        # 3. sektor vs XU100
         calc_sektorxu = {}
         for s in df_endeks.columns:
             if s != "Tarih":
@@ -273,10 +295,7 @@ def main():
             df_sektorxu_scaled[c] = scale_series_0_100(df_sektorxu[c])
         df_sektorxu_out = format_tarih_desc(df_sektorxu, df_sektorxu_scaled)
 
-        # 4. hisse konum 0-100
         df_last = create_lastdate_long(df_kiyas, df_sektor_kiyas, df_hisse)
-
-        # 5. endeks konum 0-100
         df_endeks_last = create_lastdate_endeks(df_sektorxu, df_endeks)
 
         sayfalar = {
@@ -291,6 +310,7 @@ def main():
     except Exception as e:
         print(f"❌ {output_path} yazılamadı: {e}")
         print(traceback.format_exc())
+        raise
 
 
 if __name__ == "__main__":
