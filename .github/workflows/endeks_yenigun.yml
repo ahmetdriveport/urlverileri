@@ -30,7 +30,7 @@ jobs:
           pip install pandas requests
 
       - name: Fetch BIST index CSV
-        run: python endeks_cek.py
+        run: python endeks_yenigun.py
 
       - name: Commit and push if CSV changed
         run: |
