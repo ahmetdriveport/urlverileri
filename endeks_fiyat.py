@@ -111,8 +111,12 @@ def hizala_ve_doldur(
     if eksik_cnt or fazla_cnt:
         print(f"[KIYAS] {sayfa}: eksik={eksik_cnt}, fazla={fazla_cnt}")
 
-    cols = sorted(set(df.columns) | set(kodlar))
-    out = df.reindex(index=ref_asc, columns=cols).ffill().reindex(ref_dt)
+    hedef_kodlar = sorted({str(c).strip().upper() for c in kodlar if str(c).strip()})
+    eksik_kodlar = sorted(set(hedef_kodlar) - set(df.columns))
+    if eksik_kodlar:
+        print(f"[UYARI] {sayfa}: CSV'de olmayan takip endeksleri -> {', '.join(eksik_kodlar)}")
+
+    out = df.reindex(index=ref_asc, columns=hedef_kodlar).ffill().reindex(ref_dt)
     for c in out.columns:
         out[c] = out[c].map(temizle_sayi)
     out.index = out.index.strftime("%d.%m.%Y")
