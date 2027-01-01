@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: "Kaynak run ID"
+        description: "Kaynak hisse endeks fiyat run ID (opsiyonel)"
         required: false
         type: string
 
@@ -20,6 +20,169 @@ permissions:
 jobs:
   hesapla:
     runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     steps:
       - name: Depoyu cek
         uses: actions/checkout@v4
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Bagimliliklari kur
+        run: |
+          python -m pip install --upgrade pip
+          pip install pandas numpy openpyxl pyyaml
+
+      - name: Kaynak run ID belirle
+        id: run_info
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_run" ] && [ -n "$WORKFLOW_RUN_ID" ]; then
+            RUN_ID="$WORKFLOW_RUN_ID"
+          elif [ -n "$INPUT_RUN_ID" ]; then
+            RUN_ID="$INPUT_RUN_ID"
+          else
+            RUN_ID=$(curl -fsSL \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${REPO}/actions/runs?status=success&per_page=100" \
+              | python3 -c "import sys,json; d=json.load(sys.stdin); r=[x for x in d.get('workflow_runs',[]) if x.get('name')=='hisse endeks fiyat']; print(r[0]['id'] if r else '')")
+          fi
+          if [ -z "$RUN_ID" ]; then
+            echo "Kaynak run_id bulunamadi."
+            exit 1
+          fi
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "Kaynak run_id=$RUN_ID"
+
+      - name: Endeks fiyat artifact indir
+        uses: actions/download-artifact@v4
+        with:
+          name: endeks_fiyat
+          path: artifacts/endeks_fiyat
+          run-id: ${{ steps.run_info.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Hisse fiyat artifact indir
+        uses: actions/download-artifact@v4
+        with:
+          name: hisse_fiyat
+          path: artifacts/hisse_fiyat
+          run-id: ${{ steps.run_info.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sektor pazar run ID bul
+        id: sektor_run
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          RUN_ID=$(curl -fsSL \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/actions/runs?status=success&per_page=100" \
+            | python3 -c "import sys,json; d=json.load(sys.stdin); r=[x for x in d.get('workflow_runs',[]) if x.get('name')=='sektorpazar']; print(r[0]['id'] if r else '')")
+          if [ -z "$RUN_ID" ]; then
+            echo "Basarili sektorpazar run_id bulunamadi."
+            exit 1
+          fi
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "Sektorpazar run_id=$RUN_ID"
+
+      - name: Sektor pazar artifact indir
+        if: steps.sektor_run.outcome == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: sektorpazar-excel
+          path: sektorpazar_in
+          run-id: ${{ steps.sektor_run.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sektor pazar dosyasini pazar-dolasim dalindan tamamla
+        run: |
+          set -euo pipefail
+          mkdir -p sektorpazar_in
+          if [ ! -f sektorpazar_in/sektorpazar.xlsx ]; then
+            git fetch origin pazar-dolasim --depth=1
+            git show origin/pazar-dolasim:pazar-dolasim/sektorpazar.xlsx > sektorpazar_in/sektorpazar.xlsx
+          fi
+
+      - name: Girdi dosyalarini dogrula
+        run: |
+          set -euo pipefail
+          find artifacts sektorpazar_in -maxdepth 4 -ls 2>/dev/null || true
+          test -f artifacts/endeks_fiyat/endeks_fiyat.xlsx
+          test -f artifacts/hisse_fiyat/hisse_fiyat.xlsx
+          test -f sektorpazar_in/sektorpazar.xlsx
+          test -f data/indicators.yaml
+          test -f data/dates.csv
+
+      - name: Hesaplamalari calistir
+        env:
+          ENDEKS_XLSX: artifacts/endeks_fiyat/endeks_fiyat.xlsx
+          HISSE_XLSX: artifacts/hisse_fiyat/hisse_fiyat.xlsx
+          SEKTOR_XLSX: sektorpazar_in/sektorpazar.xlsx
+          ENDEKS_INDIKATOR_XLSX: endeks_indikator.xlsx
+          ENDEKS_GETIRI_XLSX: endeks_getiri.xlsx
+          HISSE_INDIKATOR_XLSX: hisse_indikator.xlsx
+          HISSE_GETIRI_XLSX: hisse_getiri.xlsx
+          OUT_XLSX: hisse_pazar_sektor_dolasim.xlsx
+        run: |
+          python endeks_indikator.py
+          python endeks_getiri.py
+          python hisse_indikator.py
+          python hisse_getiri.py
+          python hisse_endeks_sektor_kiyas.py
+
+      - name: Cikti dosyalarini dogrula
+        run: |
+          for f in endeks_indikator.xlsx endeks_getiri.xlsx hisse_indikator.xlsx hisse_getiri.xlsx hisse_pazar_sektor_dolasim.xlsx; do
+            test -f "$f"
+          done
+
+      - name: Endeks indikator artifact yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: endeks_indikator
+          path: endeks_indikator.xlsx
+          retention-days: 6
+
+      - name: Endeks getiri artifact yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: endeks_getiri
+          path: endeks_getiri.xlsx
+          retention-days: 6
+
+      - name: Hisse indikator artifact yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: hisse_indikator
+          path: hisse_indikator.xlsx
+          retention-days: 6
+
+      - name: Hisse getiri artifact yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: hisse_getiri
+          path: hisse_getiri.xlsx
+          retention-days: 6
+
+      - name: Hisse pazar sektor dolasim artifact yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: hisse_pazar_sektor_dolasim
+          path: hisse_pazar_sektor_dolasim.xlsx
+          retention-days: 6
