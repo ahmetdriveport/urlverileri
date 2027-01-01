@@ -1,0 +1,60 @@
+name: hisse endeks fiyat
+
+on:
+  schedule:
+    - cron: "30 15 * * 1-5" # 18:30 TR (UTC+3)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  veri-hatti:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu çek
+        uses: actions/checkout@v4
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Bağımlılıkları kur
+        run: |
+          python -m pip install --upgrade pip
+          pip install pandas openpyxl requests pytz borsapy
+
+      - name: Endeks yeni gün (CSV güncelle)
+        run: python endeks_yenigun.py
+
+      - name: Endeks CSV değişikliklerini commit et
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/endeks_*.csv
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: endeks csv güncellendi"
+            git pull --rebase && git push
+          fi
+
+      - name: Endeks fiyat artifact üret
+        run: python endeks_fiyat.py
+
+      - name: Hisse fiyat artifact üret
+        run: python hisse_fiyat.py
+
+      - name: Endeks fiyat artifact yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: endeks_fiyat
+          path: endeks_fiyat.xlsx
+          retention-days: 6
+
+      - name: Hisse fiyat artifact yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: hisse_fiyat
+          path: hisse_fiyat.xlsx
+          retention-days: 6
