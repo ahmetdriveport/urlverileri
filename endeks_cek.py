@@ -11,7 +11,7 @@ CSV_MAP = {
     "Yüksek": "data/endeks_yüksek.csv",
     "Düşük": "data/endeks_düşük.csv",
 }
-MAX_SATIR = 500
+MAX_SATIR = 510
 
 
 def temizle_sayi(s):
