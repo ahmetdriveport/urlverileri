@@ -6,7 +6,7 @@ import pandas as pd
 from tarih_ayar import DEFAULT_GUN_SAYISI, secili_tarihleri_bul
 
 DATES_CSV = "data/dates.csv"
-OUT_XLSX = "fiyat.xlsx"
+OUT_XLSX = "hisse_fiyat.xlsx"
 SHEETS = ["Kapanış", "Yüksek", "Düşük", "Hacim(Lot)"]
 
 
