@@ -1,6 +1,12 @@
+import os
+import tempfile
+import traceback
 import pandas as pd
 import numpy as np
 import yaml
+
+IN_XLSX = os.environ.get("ENDEKS_XLSX", "endeks_fiyat.xlsx")
+OUT_XLSX = os.environ.get("ENDEKS_INDIKATOR_XLSX", "endeks_indikator.xlsx")
 
 
 def temizle_sayi(s):
@@ -172,31 +178,59 @@ def yukle_ayarlar(path="data/indicators.yaml"):
         return yaml.safe_load(f)["indikatorler"]
 
 
+def xlsx_atomik_kaydet(out_xlsx, sayfa_df):
+    klasor = os.path.dirname(os.path.abspath(out_xlsx))
+    os.makedirs(klasor, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="wb", dir=klasor, prefix=".tmp_", suffix=".xlsx", delete=False
+    ) as tmp:
+        tmp_path = tmp.name
+    try:
+        with pd.ExcelWriter(tmp_path, engine="openpyxl", mode="w") as w:
+            for sa, sd in sayfa_df.items():
+                df_out = pd.concat(sd.values(), axis=1)
+                df_out.columns = list(sd.keys())
+                df_out.index.name = "Tarih"
+                df_out = df_out.sort_index(ascending=False)
+                df_out.index = pd.to_datetime(
+                    df_out.index, dayfirst=True, errors="coerce"
+                ).strftime("%d.%m.%Y")
+                df_out.to_excel(w, sheet_name=sa)
+        os.replace(tmp_path, out_xlsx)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+
 def main():
     try:
-        df_csv = pd.read_csv("data/dates.csv", encoding="utf-8")
-        takip = [
-            str(x).strip()
-            for x in df_csv.iloc[:, 2].dropna().unique().tolist()
+        if not os.path.exists(IN_XLSX):
+            raise FileNotFoundError(f"Kaynak Excel bulunamadı: {IN_XLSX}")
+
+        df_csv = pd.read_csv("data/dates.csv", encoding="utf-8", dtype=str)
+        takip = sorted({
+            str(x).strip().upper()
+            for x in df_csv.iloc[:, 2].dropna().tolist()
             if str(x).strip()
-        ]
+        })
         if not takip:
             raise ValueError("dates.csv içinden geçerli endeks listesi alınamadı.")
 
-        xls = pd.ExcelFile("main_indis_fiyat.xlsx")
+        xls = pd.ExcelFile(IN_XLSX)
         dfc = pd.read_excel(xls, "Kapanış", index_col=0)
         dfh = pd.read_excel(xls, "Yüksek", index_col=0)
         dfl = pd.read_excel(xls, "Düşük", index_col=0)
 
-        dfc.index = pd.to_datetime(dfc.index, dayfirst=True, errors="raise")
-        dfh.index = pd.to_datetime(dfh.index, dayfirst=True, errors="raise")
-        dfl.index = pd.to_datetime(dfl.index, dayfirst=True, errors="raise")
+        for df_x in (dfc, dfh, dfl):
+            df_x.index = pd.to_datetime(df_x.index, dayfirst=True, errors="raise")
+            df_x.columns = [str(c).strip().upper() for c in df_x.columns]
 
         master = dfc.index.sort_values(ascending=True)
         ayarlar = yukle_ayarlar()
         sayfa_df = {}
 
-        for h in sorted(set(takip)):
+        for h in takip:
             try:
                 dfs = pd.DataFrame(
                     {
@@ -215,20 +249,14 @@ def main():
             except Exception as e_item:
                 print(f"⚠️ {h} indikatör hesaplanamadı: {e_item}")
 
-        with pd.ExcelWriter("indis_indicators.xlsx", engine="openpyxl", mode="w") as w:
-            for sa, sd in sayfa_df.items():
-                df_out = pd.concat(sd.values(), axis=1)
-                df_out.columns = list(sd.keys())
-                df_out.index.name = "Tarih"
-                df_out = df_out.sort_index(ascending=False)
-                df_out.index = pd.to_datetime(
-                    df_out.index, dayfirst=True, errors="coerce"
-                ).strftime("%d.%m.%Y")
-                df_out.to_excel(w, sheet_name=sa)
+        if not sayfa_df:
+            raise ValueError("Hiçbir endeks için indikatör üretilemedi.")
 
-        print("✅ indis_indicators.xlsx oluşturuldu")
+        xlsx_atomik_kaydet(OUT_XLSX, sayfa_df)
+        print(f"✅ {OUT_XLSX} oluşturuldu (kaynak: {IN_XLSX})")
     except Exception as e:
-        print(f"❌ indis_indicators.xlsx oluşturulamadı: {e}")
+        print(f"❌ {OUT_XLSX} oluşturulamadı: {e}")
+        print(traceback.format_exc())
 
 
 if __name__ == "__main__":
