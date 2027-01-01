@@ -79,6 +79,7 @@ jobs:
 
           mkdir -p /tmp/pdfk-out
           cp pdfk_vert.xlsx pdfk_horz.xlsx /tmp/pdfk-out/
+          rm -f pdfk_vert.xlsx pdfk_horz.xlsx
 
           git fetch origin "$TARGET_BRANCH" --depth=1 2>/dev/null || true
           if git show-ref --verify --quiet "refs/remotes/origin/$TARGET_BRANCH"; then
