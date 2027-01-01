@@ -113,7 +113,6 @@ def zip_son_gun_oku(url: str = ZIP_URL, retries: int = 3, delay: float = 1.5) ->
                 raise
             time.sleep(delay * attempt)
 
-
 def csv_kaydet(csv_path: str, df: pd.DataFrame):
     os.makedirs(os.path.dirname(os.path.abspath(csv_path)), exist_ok=True)
     with tempfile.NamedTemporaryFile(
@@ -128,7 +127,6 @@ def csv_kaydet(csv_path: str, df: pd.DataFrame):
         tmp_path = tmp.name
         df.to_csv(tmp, index=True, lineterminator="\n")
     os.replace(tmp_path, csv_path)
-
 
 def main():
     son_tarih, kayit = zip_son_gun_oku(ZIP_URL)
