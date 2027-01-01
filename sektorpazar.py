@@ -1,4 +1,3 @@
-import csv
 import json
 import os
 import time
@@ -142,7 +141,6 @@ columns = [
 ]
 
 excel_rows = []
-csv_rows = []
 
 for kod in hisse_list:
     hisse_key = kod.upper()
@@ -175,22 +173,11 @@ for kod in hisse_list:
         oran_num = round(info["oran"], 2) if info["oran"] is not None else ""
         lot_num = int(round(info["lot"])) if info["lot"] is not None else ""
         disi_num = int(round(info["disi_lot"])) if info["disi_lot"] is not None else ""
-        oran_csv = f"{oran_num:.2f}".replace(".", ",") if oran_num != "" else ""
     else:
         islem_goren_num = oran_num = lot_num = disi_num = ""
-        oran_csv = ""
 
     excel_rows.append([tarih_str, kod, pazar, endeks, sektor, islem_goren_num, oran_num, lot_num, disi_num])
-    csv_rows.append([tarih_str, kod, pazar, endeks, sektor, islem_goren_num, oran_csv, lot_num, disi_num])
 
-# 1) Sheets IMPORTDATA icin dogrudan temiz CSV (BOM'suz, virgul ondalikli oran, tam sayi lot)
-with open("sektorpazar.csv", "w", newline="", encoding="utf-8") as f:
-    writer = csv.writer(f, quoting=csv.QUOTE_MINIMAL)
-    writer.writerow(columns)
-    for row in csv_rows:
-        writer.writerow(row)
-
-# 2) Excel ciktisi (korundu)
 artifact = pd.DataFrame(excel_rows, columns=columns)
 with pd.ExcelWriter("sektorpazar.xlsx", engine="openpyxl") as writer:
     artifact.to_excel(writer, index=False, sheet_name="SektorPazar")
@@ -202,4 +189,4 @@ with pd.ExcelWriter("sektorpazar.xlsx", engine="openpyxl") as writer:
             if worksheet[f"{col}{row}"].value != "":
                 worksheet[f"{col}{row}"].number_format = thousands_format
 
-print("✅ sektorpazar.csv ve sektorpazar.xlsx başarıyla güncellendi.")
+print("✅ sektorpazar.xlsx başarıyla güncellendi.")
