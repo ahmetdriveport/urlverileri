@@ -1,6 +1,12 @@
+import os
+import tempfile
+import traceback
 import numpy as np
 import pandas as pd
 from openpyxl.utils import get_column_letter
+
+IN_XLSX = os.environ.get("ENDEKS_XLSX", "endeks_fiyat.xlsx")
+OUT_XLSX = os.environ.get("ENDEKS_GETIRI_XLSX", "endeks_getiri.xlsx")
 
 
 def parse_sayi(val):
@@ -106,9 +112,46 @@ def compute_returns(df, col, today, today_str):
     ]
 
 
+def xlsx_atomik_kaydet(out_xlsx: str, returns_table: pd.DataFrame, columns: list[str]):
+    klasor = os.path.dirname(os.path.abspath(out_xlsx))
+    os.makedirs(klasor, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="wb", dir=klasor, prefix=".tmp_", suffix=".xlsx", delete=False
+    ) as tmp:
+        tmp_path = tmp.name
+    try:
+        with pd.ExcelWriter(tmp_path, engine="openpyxl", mode="w") as writer:
+            returns_table.to_excel(writer, index=False, sheet_name="Sheet1")
+            ws = writer.sheets["Sheet1"]
+            for idx, col in enumerate(columns, start=1):
+                letter = get_column_letter(idx)
+                if col in {"Fiyat", "Yıl Düşük", "Yıl Yüksek"}:
+                    fmt = "#,##0.00"
+                elif col in columns[3:]:
+                    fmt = "0.00"
+                else:
+                    fmt = None
+                if fmt:
+                    for row_idx in range(2, len(returns_table) + 2):
+                        cell = ws.cell(row=row_idx, column=idx)
+                        if cell.value is not None:
+                            cell.number_format = fmt
+                ws.column_dimensions[letter].width = max(len(col) + 4, 14)
+        os.replace(tmp_path, out_xlsx)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+
 def main():
     try:
-        df = pd.read_excel("main_indis_fiyat.xlsx", sheet_name="Kapanış")
+        if not os.path.exists(IN_XLSX):
+            raise FileNotFoundError(f"Kaynak Excel bulunamadı: {IN_XLSX}")
+
+        xls = pd.ExcelFile(IN_XLSX)
+        hedef_sayfa = "Kapanış" if "Kapanış" in xls.sheet_names else xls.sheet_names[0]
+        df = pd.read_excel(xls, sheet_name=hedef_sayfa)
         if "Tarih" not in df.columns:
             df = df.rename(columns={df.columns[0]: "Tarih"})
 
@@ -119,7 +162,7 @@ def main():
         df["Tarih"] = pd.to_datetime(df["Tarih"], dayfirst=True, errors="coerce")
         df = df.dropna(subset=["Tarih"]).sort_values("Tarih")
         if df.empty:
-            raise ValueError("main_indis_fiyat.xlsx içinde geçerli tarih satırı bulunamadı.")
+            raise ValueError(f"{IN_XLSX} ({hedef_sayfa}) içinde geçerli tarih satırı bulunamadı.")
 
         today = df["Tarih"].max()
         today_str = today.strftime("%d.%m.%Y")
@@ -148,28 +191,11 @@ def main():
             returns_table[c] = pd.to_numeric(returns_table[c], errors="coerce").round(2)
 
         returns_table.reset_index(drop=True, inplace=True)
-
-        with pd.ExcelWriter("indis_profit.xlsx", engine="openpyxl") as writer:
-            returns_table.to_excel(writer, index=False, sheet_name="Sheet1")
-            ws = writer.sheets["Sheet1"]
-            for idx, col in enumerate(columns, start=1):
-                letter = get_column_letter(idx)
-                if col in {"Fiyat", "Yıl Düşük", "Yıl Yüksek"}:
-                    fmt = "#,##0.00"
-                elif col in columns[3:]:
-                    fmt = "0.00"
-                else:
-                    fmt = None
-                if fmt:
-                    for row_idx in range(2, len(returns_table) + 2):
-                        cell = ws.cell(row=row_idx, column=idx)
-                        if cell.value is not None:
-                            cell.number_format = fmt
-                ws.column_dimensions[letter].width = max(len(col) + 4, 14)
-
-        print("✅ indis_profit.xlsx yazıldı")
+        xlsx_atomik_kaydet(OUT_XLSX, returns_table, columns)
+        print(f"✅ {OUT_XLSX} yazıldı (kaynak: {IN_XLSX} / {hedef_sayfa})")
     except Exception as e:
-        print(f"❌ indis_profit.xlsx yazılamadı: {e}")
+        print(f"❌ {OUT_XLSX} yazılamadı: {e}")
+        print(traceback.format_exc())
 
 
 if __name__ == "__main__":
