@@ -60,6 +60,8 @@ def find_previous_xlsx() -> Path | None:
         candidates.append(Path(PREV_XLSX_ENV))
     candidates.append(PREV_ARTIFACT_DIR / OUTPUT_FILE.name)
     if PREV_ARTIFACT_DIR.exists():
+        exact = sorted(PREV_ARTIFACT_DIR.rglob(OUTPUT_FILE.name))
+        candidates.extend(exact)
         candidates.extend(sorted(PREV_ARTIFACT_DIR.rglob("*.xlsx")))
 
     for p in candidates:
@@ -310,18 +312,23 @@ def main() -> None:
         missing_dates = [d for d in dates if d not in existing_dates]
         logger.info(f"Hisse listesi aynı. Önceki satır: {len(prev_pivot)}, yeni tarih: {len(missing_dates)}")
 
+        base = prev_pivot.reindex(columns=hisseler)
         if missing_dates:
             delta_pivot = fetch_pivot_for_dates(missing_dates, dates, hisseler)
             if not delta_pivot.empty:
-                pivot_df = pd.concat([prev_pivot.reindex(columns=hisseler), delta_pivot], axis=0)
+                delta = delta_pivot.reindex(columns=hisseler)
+                pivot_df = delta.combine_first(base)
             else:
-                pivot_df = prev_pivot.reindex(columns=hisseler)
+                pivot_df = base
         else:
-            pivot_df = prev_pivot.reindex(columns=hisseler)
+            pivot_df = base
 
     pivot_df = pivot_df[~pivot_df.index.duplicated(keep="last")]
     pivot_df = pivot_df.sort_index(ascending=True).ffill().sort_index(ascending=False)
     pivot_df = pivot_df.iloc[:MAX_ROWS].sort_index(axis=1)
+    if pivot_df.empty:
+        logger.warning("Pivot tablosu boş, Excel yazımı atlandı.")
+        return
 
     pivot_excel = pivot_df.copy()
     pivot_excel.index = pivot_excel.index.strftime("%d.%m.%Y")
