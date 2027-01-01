@@ -1,26 +1,62 @@
 #!/usr/bin/env python3
 import os
+import tempfile
+import traceback
 import numpy as np
 import pandas as pd
 
-path_hisse = "fiyat.xlsx"
-path_endeks = "main_indis_fiyat.xlsx"
-path_sektor = "sektorpazar_in/sektorpazar.xlsx"
-output_path = "endeks_kiyas.xlsx"
+path_hisse = os.environ.get("HISSE_XLSX", "hisse_fiyat.xlsx")
+path_endeks = os.environ.get("ENDEKS_XLSX", "endeks_fiyat.xlsx")
+path_sektor = os.environ.get("SEKTOR_XLSX", "sektorpazar_in/sektorpazar.xlsx")
+output_path = os.environ.get("OUT_XLSX", "hisse_pazar_sektor_dolasim.xlsx")
 
-df_hisse = pd.read_excel(path_hisse, sheet_name="Kapanış", decimal=",")
-df_endeks = pd.read_excel(path_endeks, sheet_name="Kapanış", decimal=",")
-df_sektor_map = pd.read_excel(path_sektor, sheet_name="SektorPazar")
 
-df_hisse["Tarih"] = pd.to_datetime(df_hisse["Tarih"], dayfirst=True, errors="coerce")
-df_endeks["Tarih"] = pd.to_datetime(df_endeks["Tarih"], dayfirst=True, errors="coerce")
+def parse_sayi(val):
+    if val is None or pd.isna(val):
+        return np.nan
+    if isinstance(val, (int, float, np.number)):
+        return float(val)
+    txt = str(val).strip()
+    if not txt or txt.lower() in {"nan", "none", ""}:
+        return np.nan
+    if "," in txt and "." in txt:
+        if txt.rfind(",") > txt.rfind("."):
+            txt = txt.replace(".", "").replace(",", ".")
+        else:
+            txt = txt.replace(",", "")
+    elif "," in txt:
+        txt = txt.replace(",", ".")
+    elif txt.count(".") > 1:
+        txt = txt.replace(".", "")
+    try:
+        return float(txt)
+    except Exception:
+        return np.nan
 
-for c in df_hisse.columns:
-    if c != "Tarih":
-        df_hisse[c] = pd.to_numeric(df_hisse[c], errors="coerce")
-for c in df_endeks.columns:
-    if c != "Tarih":
-        df_endeks[c] = pd.to_numeric(df_endeks[c], errors="coerce")
+
+def oku_fiyat_xlsx(path: str, sheet_name: str = "Kapanış") -> pd.DataFrame:
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Kaynak Excel bulunamadı: {path}")
+    xls = pd.ExcelFile(path)
+    hedef = sheet_name if sheet_name in xls.sheet_names else xls.sheet_names[0]
+    df = pd.read_excel(xls, sheet_name=hedef)
+
+    tarih_col = "Tarih" if "Tarih" in df.columns else df.columns[0]
+    if tarih_col != "Tarih":
+        df = df.rename(columns={tarih_col: "Tarih"})
+
+    df["Tarih"] = pd.to_datetime(df["Tarih"], dayfirst=True, errors="coerce")
+    df = df.dropna(subset=["Tarih"]).sort_values("Tarih").drop_duplicates("Tarih", keep="last")
+
+    rename_map = {}
+    for c in df.columns:
+        if c == "Tarih":
+            continue
+        col_norm = str(c).strip().upper()
+        rename_map[c] = col_norm
+        df[c] = df[c].map(parse_sayi)
+    df = df.rename(columns=rename_map)
+    return df
 
 
 def scale_series_0_100(series: pd.Series) -> pd.Series:
@@ -66,70 +102,6 @@ def calc_last_konum_0_100(df_series: pd.DataFrame, col: str, latest_date: pd.Tim
     return round(float((val_today - min_val) / (max_val - min_val) * 100.0), 2)
 
 
-# 1. hisse vs xu100 (Hisse / XU100 * 10000 -> her hisse sütunu 0-100 ölçekli)
-df_xu100 = df_endeks[["Tarih", "XU100"]]
-df_merge = pd.merge(df_hisse, df_xu100, on="Tarih", how="inner")
-
-calc_dict = {}
-for c in df_hisse.columns:
-    if c != "Tarih":
-        calc_dict[c] = (df_merge[c] / df_merge["XU100"]) * 10000
-
-df_kiyas = pd.concat([df_merge[["Tarih"]], pd.DataFrame(calc_dict)], axis=1)
-
-df_kiyas_out = pd.DataFrame()
-df_kiyas_out["Tarih"] = pd.to_datetime(df_kiyas["Tarih"], errors="coerce").dt.strftime("%d.%m.%Y")
-for c in df_kiyas.columns[1:]:
-    df_kiyas_out[c] = scale_series_0_100(df_kiyas[c])
-
-# 2. hisse vs sektor (Hisse / Sektör Endeksi * 10000 -> her hisse sütunu 0-100 ölçekli)
-sektor_map = dict(zip(df_sektor_map["Hisse"], df_sektor_map["Sektör"]))
-calc_sektor = {}
-for c in df_hisse.columns:
-    if c != "Tarih" and c in sektor_map:
-        s = sektor_map[c]
-        if s in df_endeks.columns:
-            df_m = pd.merge(
-                df_hisse[["Tarih", c]],
-                df_endeks[["Tarih", s]],
-                on="Tarih",
-                how="inner",
-            )
-            aligned_h = pd.merge(df_hisse[["Tarih"]], df_m[["Tarih", c]], on="Tarih", how="left")
-            aligned_s = pd.merge(df_hisse[["Tarih"]], df_m[["Tarih", s]], on="Tarih", how="left")
-            calc_sektor[c] = (aligned_h[c] / aligned_s[s]) * 10000
-        else:
-            calc_sektor[c] = np.nan
-
-df_sektor_kiyas = pd.concat([df_hisse[["Tarih"]], pd.DataFrame(calc_sektor)], axis=1)
-
-df_sektor_kiyas_out = pd.DataFrame()
-df_sektor_kiyas_out["Tarih"] = pd.to_datetime(
-    df_sektor_kiyas["Tarih"], errors="coerce"
-).dt.strftime("%d.%m.%Y")
-for c in df_sektor_kiyas.columns[1:]:
-    df_sektor_kiyas_out[c] = scale_series_0_100(df_sektor_kiyas[c])
-
-# 3. sektor vs XU100 (Endeks / XU100 * 100 -> her endeks sütunu 0-100 ölçekli)
-calc_sektorxu = {}
-for s in df_endeks.columns:
-    if s != "Tarih":
-        if s == "XU100":
-            calc_sektorxu[s] = pd.Series([100.0] * len(df_endeks), index=df_endeks.index)
-        else:
-            calc_sektorxu[s] = (df_endeks[s] / df_endeks["XU100"]) * 100
-
-df_sektorxu = pd.concat([df_endeks[["Tarih"]], pd.DataFrame(calc_sektorxu)], axis=1)
-
-df_sektorxu_out = pd.DataFrame()
-df_sektorxu_out["Tarih"] = pd.to_datetime(
-    df_sektorxu["Tarih"], errors="coerce"
-).dt.strftime("%d.%m.%Y")
-for c in df_sektorxu.columns[1:]:
-    df_sektorxu_out[c] = scale_series_0_100(df_sektorxu[c])
-
-
-# 4. hisse konum 0-100 (XU100 Konum + Sektör Konum + TL Konum)
 def create_lastdate_long(df_k, df_sk, df_tl):
     latest_date = pd.to_datetime(df_k["Tarih"], errors="coerce").max()
     latest_str = latest_date.strftime("%d.%m.%Y") if pd.notna(latest_date) else ""
@@ -148,10 +120,6 @@ def create_lastdate_long(df_k, df_sk, df_tl):
     )
 
 
-df_last = create_lastdate_long(df_kiyas, df_sektor_kiyas, df_hisse)
-
-
-# 5. endeks konum 0-100 (Konum 0-100 + TL Konum)
 def create_lastdate_endeks(df_sx, df_tl_endeks):
     df_work = df_sx.copy()
     df_work["Tarih_dt"] = pd.to_datetime(df_work["Tarih"], errors="coerce")
@@ -190,17 +158,117 @@ def create_lastdate_endeks(df_sx, df_tl_endeks):
     return pd.DataFrame(records, columns=["Tarih", "Endeks Kodu", "Konum 0-100", "TL Konum"])
 
 
-df_endeks_last = create_lastdate_endeks(df_sektorxu, df_endeks)
+def xlsx_atomik_kaydet(out_path: str, sayfalar: dict[str, pd.DataFrame]):
+    klasor = os.path.dirname(os.path.abspath(out_path))
+    os.makedirs(klasor, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="wb", dir=klasor, prefix=".tmp_", suffix=".xlsx", delete=False
+    ) as tmp:
+        tmp_path = tmp.name
+    try:
+        with pd.ExcelWriter(tmp_path, engine="openpyxl", mode="w") as writer:
+            for sheet_name, df in sayfalar.items():
+                df.to_excel(writer, sheet_name=sheet_name, index=False)
+        os.replace(tmp_path, out_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
 
-out_dir = os.path.dirname(output_path)
-if out_dir:
-    os.makedirs(out_dir, exist_ok=True)
 
-with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
-    df_kiyas_out.to_excel(writer, sheet_name="hisse vs xu100", index=False)
-    df_sektor_kiyas_out.to_excel(writer, sheet_name="hisse vs sektor", index=False)
-    df_sektorxu_out.to_excel(writer, sheet_name="sektor vs XU100", index=False)
-    df_last.to_excel(writer, sheet_name="hisse konum 0-100", index=False)
-    df_endeks_last.to_excel(writer, sheet_name="endeks konum 0-100", index=False)
+def main():
+    try:
+        df_hisse = oku_fiyat_xlsx(path_hisse, sheet_name="Kapanış")
+        df_endeks = oku_fiyat_xlsx(path_endeks, sheet_name="Kapanış")
+        df_sektor_map = pd.read_excel(path_sektor, sheet_name="SektorPazar")
 
-print(f"Artifact yazıldı: {output_path}")
+        # 1. hisse vs xu100
+        if "XU100" not in df_endeks.columns:
+            raise ValueError("endeks_fiyat.xlsx içinde XU100 sütunu bulunamadı.")
+        df_xu100 = df_endeks[["Tarih", "XU100"]]
+        df_merge = pd.merge(df_hisse, df_xu100, on="Tarih", how="inner")
+
+        calc_dict = {
+            c: (df_merge[c] / df_merge["XU100"]) * 10000
+            for c in df_hisse.columns
+            if c != "Tarih"
+        }
+        df_kiyas = pd.concat([df_merge[["Tarih"]], pd.DataFrame(calc_dict)], axis=1)
+
+        df_kiyas_out = pd.DataFrame()
+        df_kiyas_out["Tarih"] = pd.to_datetime(df_kiyas["Tarih"], errors="coerce").dt.strftime("%d.%m.%Y")
+        for c in df_kiyas.columns[1:]:
+            df_kiyas_out[c] = scale_series_0_100(df_kiyas[c])
+
+        # 2. hisse vs sektor
+        sektor_map = {
+            str(h).strip().upper(): str(s).strip().upper()
+            for h, s in zip(df_sektor_map["Hisse"], df_sektor_map["Sektör"])
+            if pd.notna(h) and pd.notna(s)
+        }
+        calc_sektor = {}
+        for c in df_hisse.columns:
+            if c != "Tarih" and c in sektor_map:
+                s = sektor_map[c]
+                if s in df_endeks.columns:
+                    df_m = pd.merge(
+                        df_hisse[["Tarih", c]],
+                        df_endeks[["Tarih", s]],
+                        on="Tarih",
+                        how="inner",
+                    )
+                    aligned_h = pd.merge(df_hisse[["Tarih"]], df_m[["Tarih", c]], on="Tarih", how="left")
+                    aligned_s = pd.merge(df_hisse[["Tarih"]], df_m[["Tarih", s]], on="Tarih", how="left")
+                    calc_sektor[c] = (aligned_h[c] / aligned_s[s]) * 10000
+                else:
+                    calc_sektor[c] = np.nan
+
+        df_sektor_kiyas = pd.concat([df_hisse[["Tarih"]], pd.DataFrame(calc_sektor)], axis=1)
+
+        df_sektor_kiyas_out = pd.DataFrame()
+        df_sektor_kiyas_out["Tarih"] = pd.to_datetime(
+            df_sektor_kiyas["Tarih"], errors="coerce"
+        ).dt.strftime("%d.%m.%Y")
+        for c in df_sektor_kiyas.columns[1:]:
+            df_sektor_kiyas_out[c] = scale_series_0_100(df_sektor_kiyas[c])
+
+        # 3. sektor vs XU100
+        calc_sektorxu = {}
+        for s in df_endeks.columns:
+            if s != "Tarih":
+                if s == "XU100":
+                    calc_sektorxu[s] = pd.Series([100.0] * len(df_endeks), index=df_endeks.index)
+                else:
+                    calc_sektorxu[s] = (df_endeks[s] / df_endeks["XU100"]) * 100
+
+        df_sektorxu = pd.concat([df_endeks[["Tarih"]], pd.DataFrame(calc_sektorxu)], axis=1)
+
+        df_sektorxu_out = pd.DataFrame()
+        df_sektorxu_out["Tarih"] = pd.to_datetime(
+            df_sektorxu["Tarih"], errors="coerce"
+        ).dt.strftime("%d.%m.%Y")
+        for c in df_sektorxu.columns[1:]:
+            df_sektorxu_out[c] = scale_series_0_100(df_sektorxu[c])
+
+        # 4. hisse konum 0-100
+        df_last = create_lastdate_long(df_kiyas, df_sektor_kiyas, df_hisse)
+
+        # 5. endeks konum 0-100
+        df_endeks_last = create_lastdate_endeks(df_sektorxu, df_endeks)
+
+        sayfalar = {
+            "hisse vs xu100": df_kiyas_out,
+            "hisse vs sektor": df_sektor_kiyas_out,
+            "sektor vs XU100": df_sektorxu_out,
+            "hisse konum 0-100": df_last,
+            "endeks konum 0-100": df_endeks_last,
+        }
+        xlsx_atomik_kaydet(output_path, sayfalar)
+        print(f"✅ Artifact yazıldı: {output_path}")
+    except Exception as e:
+        print(f"❌ {output_path} yazılamadı: {e}")
+        print(traceback.format_exc())
+
+
+if __name__ == "__main__":
+    main()
