@@ -48,41 +48,34 @@ jobs:
           INPUT_RUN_ID: ${{ inputs.run_id }}
           WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
-          set -e
+          set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_run" ] && [ -n "$WORKFLOW_RUN_ID" ]; then
             RUN_ID="$WORKFLOW_RUN_ID"
           elif [ -n "$INPUT_RUN_ID" ]; then
             RUN_ID="$INPUT_RUN_ID"
           else
             RUN_ID=$(python - <<'PY'
-import json, os, urllib.request
-repo = os.environ["REPO"]
-token = os.environ["GH_TOKEN"]
-target_name = "hisse endeks fiyat"
-url = f"https://api.github.com/repos/{repo}/actions/runs?per_page=50"
-req = urllib.request.Request(url, headers={
-    "Authorization": f"Bearer {token}",
-    "Accept": "application/vnd.github+json",
-    "User-Agent": "github-actions",
-})
-with urllib.request.urlopen(req, timeout=20) as resp:
-    data = json.loads(resp.read().decode())
-runs = [
-    r for r in (data.get("workflow_runs") or [])
-    if r.get("name") == target_name and r.get("conclusion") == "success"
-]
-print(runs[0]["id"] if runs else "")
-PY
-)
+          import json, os, urllib.request
+          repo = os.environ["REPO"]
+          token = os.environ["GH_TOKEN"]
+          url = f"https://api.github.com/repos/{repo}/actions/runs?status=success&per_page=100"
+          req = urllib.request.Request(url, headers={
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "github-actions",
+          })
+          with urllib.request.urlopen(req, timeout=20) as resp:
+              data = json.loads(resp.read().decode())
+          runs = [r for r in (data.get("workflow_runs") or []) if r.get("name") == "hisse endeks fiyat"]
+          print(runs[0]["id"] if runs else "")
+          PY
+            )
           fi
-
           if [ -z "$RUN_ID" ]; then
             echo "❌ Kaynak run_id bulunamadı."
             exit 1
           fi
-
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
-          echo "Kaynak run_id=$RUN_ID"
 
       - name: Endeks fiyat artifact indir
         uses: actions/download-artifact@v4
@@ -102,7 +95,6 @@ PY
 
       - name: Girdi dosyalarını doğrula
         run: |
-          echo "=== artifacts ağacı ==="
           find artifacts -maxdepth 4 -ls || true
           test -f artifacts/endeks_fiyat/endeks_fiyat.xlsx
           test -f artifacts/hisse_fiyat/hisse_fiyat.xlsx
@@ -129,13 +121,7 @@ PY
 
       - name: Çıktı dosyalarını doğrula
         run: |
-          for f in \
-            endeks_indikator.xlsx \
-            endeks_getiri.xlsx \
-            hisse_indikator.xlsx \
-            hisse_getiri.xlsx \
-            hisse_pazar_sektor_dolasim.xlsx
-          do
+          for f in endeks_indikator.xlsx endeks_getiri.xlsx hisse_indikator.xlsx hisse_getiri.xlsx hisse_pazar_sektor_dolasim.xlsx; do
             test -f "$f"
           done
 
@@ -169,7 +155,6 @@ PY
 
       - name: Hisse pazar sektör dolaşım artifact yükle
         uses: actions/upload-artifact@v4
-        
         with:
           name: hisse_pazar_sektor_dolasim
           path: hisse_pazar_sektor_dolasim.xlsx
