@@ -1,0 +1,143 @@
+name: indikator getiri hesapla
+
+on:
+  workflow_run:
+    workflows: ["fiyat_al.yml"]
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Manuel test için kaynak fiyat_al.yml run ID (opsiyonel)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  hesapla:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    steps:
+      - name: Depoyu çek
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_branch || github.ref_name }}
+
+      - name: Python kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Bağımlılıkları kur
+        run: |
+          python -m pip install --upgrade pip
+          pip install pandas numpy openpyxl pyyaml
+
+      - name: Kaynak run ID belirle
+        id: run_info
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            echo "run_id=${{ github.event.workflow_run.id }}" >> "$GITHUB_OUTPUT"
+            echo "has_run=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "${{ inputs.run_id }}" ]; then
+            echo "run_id=${{ inputs.run_id }}" >> "$GITHUB_OUTPUT"
+            echo "has_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Endeks fiyat artifact indir
+        if: steps.run_info.outputs.has_run == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: endeks_fiyat
+          path: artifacts/endeks_fiyat
+          run-id: ${{ steps.run_info.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Hisse fiyat artifact indir
+        if: steps.run_info.outputs.has_run == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: hisse_fiyat
+          path: artifacts/hisse_fiyat
+          run-id: ${{ steps.run_info.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Girdi dosyalarını doğrula
+        run: |
+          test -f artifacts/endeks_fiyat/endeks_fiyat.xlsx
+          test -f artifacts/hisse_fiyat/hisse_fiyat.xlsx
+          test -f sektorpazar_in/sektorpazar.xlsx
+          test -f data/indicators.yaml
+          test -f data/dates.csv
+
+      - name: Endeks ve hisse hesaplamalarını çalıştır
+        env:
+          ENDEKS_XLSX: artifacts/endeks_fiyat/endeks_fiyat.xlsx
+          HISSE_XLSX: artifacts/hisse_fiyat/hisse_fiyat.xlsx
+          SEKTOR_XLSX: sektorpazar_in/sektorpazar.xlsx
+          ENDEKS_INDIKATOR_XLSX: endeks_indikator.xlsx
+          ENDEKS_GETIRI_XLSX: endeks_getiri.xlsx
+          HISSE_INDIKATOR_XLSX: hisse_indikator.xlsx
+          HISSE_GETIRI_XLSX: hisse_getiri.xlsx
+          OUT_XLSX: hisse_pazar_sektor_dolasim.xlsx
+        run: |
+          python endeks_indikator.py
+          python endeks_getiri.py
+          python hisse_indikator.py
+          python hisse_getiri.py
+          python hisse_endeks_sektor_kiyas.py
+
+      - name: Çıktı dosyalarını doğrula
+        run: |
+          for f in \
+            endeks_indikator.xlsx \
+            endeks_getiri.xlsx \
+            hisse_indikator.xlsx \
+            hisse_getiri.xlsx \
+            hisse_pazar_sektor_dolasim.xlsx
+          do
+            test -f "$f"
+          done
+
+      - name: Endeks indikatör artifact yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: endeks_indikator
+          path: endeks_indikator.xlsx
+          retention-days: 6
+
+      - name: Endeks getiri artifact yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: endeks_getiri
+          path: endeks_getiri.xlsx
+          retention-days: 6
+
+      - name: Hisse indikatör artifact yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: hisse_indikator
+          path: hisse_indikator.xlsx
+          retention-days: 6
+
+      - name: Hisse getiri artifact yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: hisse_getiri
+          path: hisse_getiri.xlsx
+          retention-days: 6
+
+      - name: Hisse pazar sektör dolaşım artifact yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: hisse_pazar_sektor_dolasim
+          path: hisse_pazar_sektor_dolasim.xlsx
+          retention-days: 6
