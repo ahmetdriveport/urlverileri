@@ -82,7 +82,6 @@ jobs:
 
       - name: Sektor pazar run ID bul
         id: sektor_run
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -101,23 +100,12 @@ jobs:
           echo "Sektorpazar run_id=$RUN_ID"
 
       - name: Sektor pazar artifact indir
-        if: steps.sektor_run.outcome == 'success'
-        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          name: sektorpazar-excel
+          name: sektorpazar
           path: sektorpazar_in
           run-id: ${{ steps.sektor_run.outputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Sektor pazar dosyasini pazar-dolasim dalindan tamamla
-        run: |
-          set -euo pipefail
-          mkdir -p sektorpazar_in
-          if [ ! -f sektorpazar_in/sektorpazar.xlsx ]; then
-            git fetch origin pazar-dolasim --depth=1
-            git show origin/pazar-dolasim:pazar-dolasim/sektorpazar.xlsx > sektorpazar_in/sektorpazar.xlsx
-          fi
 
       - name: Girdi dosyalarini dogrula
         run: |
