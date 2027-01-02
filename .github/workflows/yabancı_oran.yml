@@ -1,219 +1,385 @@
 #!/usr/bin/env python3
+from concurrent.futures import ProcessPoolExecutor
+import hashlib
 import json
-import math
-import gspread
-import numpy as np
+import logging
+import os
+from pathlib import Path
+import tempfile
+import time
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import pandas as pd
-from google.oauth2.service_account import Credentials
+from PIL import Image
+import requests
+from selenium import webdriver
+from selenium.common.exceptions import TimeoutException
+from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.chrome.service import Service
+from webdriver_manager.chrome import ChromeDriverManager
 
-path_fiyat = "downloaded_artifacts/hisse_fiyat/hisse_fiyat.xlsx"
-path_pdfk = "downloaded_artifacts/pdfk_ciktilari/ziraat_yataytablo.xlsx"
+raw_secret = os.environ.get("GAIJIN")
+if not raw_secret:
+    raise KeyError("GAIJIN ortam değişkeni bulunamadı.")
+secret = json.loads(raw_secret)
+AJAX_URL = secret["ajax_url"]
+BASE_PAGE = secret["base_page"]
+USER_AGENT = secret.get("user_agent", "Mozilla/5.0")
 
-df_fiyat = pd.read_excel(path_fiyat, sheet_name="Kapanış", decimal=",")
-df_fiyat.columns = [str(c).strip() for c in df_fiyat.columns]
-df_fiyat["_tarih_dt"] = pd.to_datetime(df_fiyat["Tarih"], dayfirst=True, errors="coerce")
+CHROMEDRIVER_PATH = os.getenv("CHROMEDRIVER_PATH", "")
+HEADLESS = os.getenv("SELENIUM_HEADLESS", "true").lower() in ("1", "true", "yes")
 
-with open("GOOGLE_CREDENTIALS_JSON", "r", encoding="utf-8") as f:
-    creds_data = json.load(f)
-creds_data["private_key"] = creds_data["private_key"].replace("\\n", "\n")
-with open("GOOGLE_CREDENTIALS_FIXED.json", "w", encoding="utf-8") as f:
-    json.dump(creds_data, f)
+BASE_DIR = Path(__file__).resolve().parent
+DATES_FILE = BASE_DIR / "data" / "dates.csv"
+CERT_PATH = BASE_DIR / "data" / "ti.crt"
+OUTPUT_FILE = Path(os.environ.get("OUT_XLSX", "yabanci_orani.xlsx"))
+PREV_XLSX_ENV = os.environ.get("PREV_XLSX", "")
+PREV_ARTIFACT_DIR = Path(os.environ.get("PREV_ARTIFACT_DIR", "prev_artifact"))
 
-SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
-creds = Credentials.from_service_account_file("GOOGLE_CREDENTIALS_FIXED.json", scopes=SCOPES)
-client = gspread.authorize(creds)
+BASE_OUT_DIR = Path(os.environ.get("CHART_OUT_DIR", "yabanci_orani-charts"))
+CHART_OUT_DIR = BASE_OUT_DIR / "yabanci_orani_png"
+CHART_OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-with open("GOOGLE_SHEETS_JSON", "r", encoding="utf-8") as f:
-    sheets = json.load(f)
-SPREADSHEET_ID = sheets["temel_oran"]
-workbook = client.open_by_key(SPREADSHEET_ID)
+MAX_ROWS = 500
+MAX_BARS = 450
 
-
-def col_idx_to_a1(idx_zero_based: int) -> str:
-    result = ""
-    n = idx_zero_based + 1
-    while n > 0:
-        n, rem = divmod(n - 1, 26)
-        result = chr(65 + rem) + result
-    return result
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logger = logging.getLogger(__name__)
 
 
-def to_float_safe(val):
-    if val is None or (isinstance(val, float) and (math.isnan(val) or math.isinf(val))):
-        return np.nan
-    if isinstance(val, str):
-        s = val.strip()
-        if not s or s.lower() in {"nan", "none", "nat", "<na>"}:
-            return np.nan
-        s = s.replace(" ", "").replace(",", ".")
-        try:
-            return float(s)
-        except ValueError:
-            return np.nan
+def calc_hisse_hash(hisseler: list[str]) -> str:
+    payload = "|".join(s.strip().upper() for s in hisseler)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def find_previous_xlsx() -> Path | None:
+    candidates: list[Path] = []
+    if PREV_XLSX_ENV:
+        candidates.append(Path(PREV_XLSX_ENV))
+    candidates.append(PREV_ARTIFACT_DIR / OUTPUT_FILE.name)
+    if PREV_ARTIFACT_DIR.exists():
+        exact = sorted(PREV_ARTIFACT_DIR.rglob(OUTPUT_FILE.name))
+        candidates.extend(exact)
+        candidates.extend(sorted(PREV_ARTIFACT_DIR.rglob("*.xlsx")))
+
+    for p in candidates:
+        if p.exists() and p.is_file():
+            return p
+    return None
+
+
+def load_previous_state(path: Path) -> tuple[pd.DataFrame | None, str | None]:
     try:
-        out = float(val)
-        return np.nan if (math.isnan(out) or math.isinf(out)) else out
-    except (TypeError, ValueError):
-        return np.nan
+        with pd.ExcelFile(path) as xls:
+            if "Pivot" not in xls.sheet_names:
+                return None, None
+            pivot_raw = pd.read_excel(xls, sheet_name="Pivot", index_col=0)
+            pivot_raw.index = pd.to_datetime(pivot_raw.index, dayfirst=True, errors="coerce")
+            pivot_raw = pivot_raw[~pivot_raw.index.isna()].sort_index(ascending=False)
+            pivot_raw.columns = [str(c).strip().upper() for c in pivot_raw.columns]
+
+            prev_hash = None
+            if "Meta" in xls.sheet_names:
+                meta = pd.read_excel(xls, sheet_name="Meta")
+                if {"key", "value"}.issubset(meta.columns):
+                    row = meta.loc[meta["key"] == "hisse_hash", "value"].dropna()
+                    if not row.empty:
+                        val = str(row.iloc[0]).strip()
+                        if val and val.lower() != "nan":
+                            prev_hash = val
+            return pivot_raw, prev_hash
+    except Exception as e:
+        logger.warning(f"Önceki Excel okunamadı ({path}): {e}")
+        return None, None
 
 
-def clean_and_round(df: pd.DataFrame) -> pd.DataFrame:
-    out = df.copy()
-    for c in out.columns:
-        if c == "Tarih":
-            out[c] = out[c].fillna("").astype(str)
+def get_cookies_with_selenium(path: str, headless: bool, url: str) -> list[dict]:
+    opts = Options()
+    if headless:
+        try:
+            opts.add_argument("--headless=new")
+        except Exception:
+            opts.add_argument("--headless")
+    opts.add_argument("--no-sandbox")
+    opts.add_argument("--disable-dev-shm-usage")
+    opts.add_argument("--disable-gpu")
+    opts.add_argument(f"--user-agent={USER_AGENT}")
+
+    service = Service(path) if path else Service(ChromeDriverManager().install())
+    driver = webdriver.Chrome(service=service, options=opts)
+    driver.set_page_load_timeout(60)
+    try:
+        for attempt in range(5):
+            try:
+                driver.get(url)
+                time.sleep(2)
+                return driver.get_cookies()
+            except TimeoutException:
+                logger.warning(f"Timeout {attempt + 1}")
+                time.sleep(2 * (attempt + 1))
+            except Exception as e:
+                logger.error(f"Selenium hata: {e}")
+                time.sleep(2 * (attempt + 1))
+        raise RuntimeError("Cookie alınamadı")
+    finally:
+        driver.quit()
+
+
+def cookie_header_from_list(cookies: list[dict]) -> str:
+    return ", ".join([f"{x['name']}={x['value']}" for x in cookies])
+
+
+def safe_post(session, url, payload, headers, n=5, backoff=2.0):
+    verify = str(CERT_PATH) if CERT_PATH.exists() else True
+    for attempt in range(n):
+        try:
+            r = session.post(url, json=payload, headers=headers, timeout=30, verify=verify)
+            if r.ok:
+                return r
+        except Exception as e:
+            logger.error(f"POST hata: {e}, deneme {attempt + 1}/{n}")
+            time.sleep(backoff * (attempt + 1))
+    return None
+
+
+def load_dates_and_hisseler(path: Path = DATES_FILE) -> tuple[list, list[str]]:
+    df = pd.read_csv(path, encoding="utf-8")
+    df["Tarih"] = pd.to_datetime(df["Tarih"], dayfirst=True, errors="coerce")
+    dates = df["Tarih"].dropna().sort_values(ascending=False).drop_duplicates().tolist()
+
+    hisseler: list[str] = []
+    seen: set[str] = set()
+    for val in df.iloc[:, 1].dropna().tolist():
+        sym = str(val).strip().upper()
+        if sym and sym not in seen:
+            seen.add(sym)
+            hisseler.append(sym)
+    return dates, hisseler
+
+
+def fetch_for_target_range(session, start, end, endeks="09"):
+    payload = {
+        "baslangicTarih": start,
+        "bitisTarihi": end,
+        "sektor": None,
+        "endeks": endeks,
+        "hisse": None,
+    }
+    headers = {
+        "Content-Type": "application/json; charset=UTF-8",
+        "X-Requested-With": "XMLHttpRequest",
+        "Origin": "https://isyatirim.com.tr",
+        "Referer": BASE_PAGE,
+        "User-Agent": USER_AGENT,
+        "Cookie": session.headers.get("Cookie", ""),
+    }
+    r = safe_post(session, AJAX_URL, payload, headers)
+    if r and r.ok:
+        try:
+            return r.json().get("d", [])
+        except Exception:
+            pass
+    return []
+
+
+def fetch_pivot_for_dates(
+    target_dates: list, all_dates: list, hisseler: list[str]
+) -> pd.DataFrame:
+    if not target_dates:
+        return pd.DataFrame(columns=hisseler)
+
+    session = requests.Session()
+    cookies = get_cookies_with_selenium(CHROMEDRIVER_PATH, HEADLESS, BASE_PAGE)
+    session.headers.update({"Cookie": cookie_header_from_list(cookies), "User-Agent": USER_AGENT})
+
+    date_to_idx = {dt: idx for idx, dt in enumerate(all_dates)}
+    all_data = []
+    for dt in target_dates:
+        idx = date_to_idx.get(dt)
+        if idx is None or idx + 1 >= len(all_dates):
             continue
-        if c == "Hisse_Kodu":
-            out[c] = out[c].fillna("").astype(str).str.strip().str.upper()
-            continue
-        num_s = out[c].map(to_float_safe)
-        if num_s.notna().any():
-            out[c] = num_s.map(lambda x: "" if pd.isna(x) else round(float(x), 2))
-        else:
-            out[c] = out[c].fillna("").astype(str)
-    return out
+        end = dt.strftime("%d-%m-%Y")
+        start = all_dates[idx + 1].strftime("%d-%m-%Y")
+        recs = fetch_for_target_range(session, start, end)
+        if recs:
+            for r in recs:
+                r["Tarih"] = end
+            all_data.extend(recs)
+
+    if not all_data:
+        return pd.DataFrame(columns=hisseler)
+
+    raw_df = pd.DataFrame(all_data)
+    required_cols = {"Tarih", "HISSE_KODU", "YAB_ORAN_END"}
+    if not required_cols.issubset(raw_df.columns):
+        logger.warning(f"Beklenen sütunlar eksik: {required_cols - set(raw_df.columns)}")
+        return pd.DataFrame(columns=hisseler)
+
+    df = raw_df[["Tarih", "HISSE_KODU", "YAB_ORAN_END"]].copy()
+    df["Tarih"] = pd.to_datetime(df["Tarih"], dayfirst=True, errors="coerce")
+    df["HISSE_KODU"] = df["HISSE_KODU"].astype(str).str.strip().str.upper()
+    df["YAB_ORAN_END"] = pd.to_numeric(df["YAB_ORAN_END"], errors="coerce").round(2)
+    df = df.dropna(subset=["Tarih"])
+    df = df[df["HISSE_KODU"].isin(hisseler)]
+
+    dupes = df.duplicated(subset=["Tarih", "HISSE_KODU"], keep=False)
+    if dupes.any():
+        logger.warning(f"{int(dupes.sum())} satir duplicate oldugu icin iptal edildi")
+    df = df[~dupes]
+
+    pivot_df = df.pivot(index="Tarih", columns="HISSE_KODU", values="YAB_ORAN_END")
+    return pivot_df.reindex(columns=hisseler)
 
 
-def multiply_pivot_by_price(df_carpan: pd.DataFrame, df_price: pd.DataFrame) -> pd.DataFrame:
-    left = df_carpan.copy()
-    left.columns = [str(c).strip() for c in left.columns]
-    left["_tarih_dt"] = pd.to_datetime(left["Tarih"], dayfirst=True, errors="coerce")
-
-    right = df_price.set_index("_tarih_dt")
-    right = right[~right.index.isna()]
-    right = right[~right.index.duplicated(keep="last")]
-
-    out = left.copy()
-    for col in left.columns:
-        if col in {"Tarih", "_tarih_dt"}:
-            continue
-        c_num = left[col].map(to_float_safe)
-        if col in right.columns:
-            p_series = left["_tarih_dt"].map(right[col]).map(to_float_safe)
-            out[col] = c_num * p_series
-        else:
-            out[col] = np.nan
-
-    return out.drop(columns=["_tarih_dt"])
+def atomic_write_xlsx(out_path: Path, sheets: dict[str, pd.DataFrame]) -> None:
+    parent = out_path.resolve().parent
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="wb", dir=parent, prefix=".tmp_", suffix=".xlsx", delete=False) as tmp:
+        tmp_path = Path(tmp.name)
+    try:
+        with pd.ExcelWriter(tmp_path, engine="openpyxl", mode="w") as writer:
+            for name, df in sheets.items():
+                is_pivot = name == "Pivot"
+                df.to_excel(writer, sheet_name=name, index=is_pivot)
+        os.replace(tmp_path, out_path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        raise
 
 
-def upload_df(ws_name: str, df: pd.DataFrame) -> None:
-    ws = workbook.worksheet(ws_name)
-    ws.clear()
-    ws.update([df.columns.values.tolist()] + df.values.tolist(), value_input_option="USER_ENTERED")
-
-
-# Direkt tablolar
-for s in ["Ozkaynak", "Aktifler", "Netborc", "Yillik_Kar"]:
-    df = pd.read_excel(path_pdfk, sheet_name=s)
-    upload_df(s, clean_and_round(df))
-
-# Sermaye
-df_sermaye = pd.read_excel(path_pdfk, sheet_name="Sermaye")
-sermaye_last = df_sermaye.iloc[0]
-upload_df("Sermaye", clean_and_round(df_sermaye))
-
-# PD-DD
-df_pd = pd.read_excel(path_pdfk, sheet_name="Pd_Carpan")
-df_pd_dd = multiply_pivot_by_price(df_pd, df_fiyat)
-upload_df("PD-DD", clean_and_round(df_pd_dd))
-
-# F-K
-df_fk = pd.read_excel(path_pdfk, sheet_name="Fk_Carpan")
-df_fk_new = multiply_pivot_by_price(df_fk, df_fiyat)
-upload_df("F-K", clean_and_round(df_fk_new))
-
-# Son_Tarihli_Oranlar
-df_sonor = pd.read_excel(path_pdfk, sheet_name="Son_Tarihli_Oranlar")
-df_sonor.columns = [str(c).strip() for c in df_sonor.columns]
-df_sonor = df_sonor.drop(columns=["Ozkarlilik", "Aktifkarlilik", "Msci"], errors="ignore")
-df_sonor["Hisse_Kodu"] = df_sonor["Hisse_Kodu"].astype(str).str.strip().str.upper()
-df_sonor["_tarih_dt"] = pd.to_datetime(df_sonor["Tarih"], dayfirst=True, errors="coerce")
-
-price_lookup = (
-    df_fiyat.dropna(subset=["_tarih_dt"])
-    .drop_duplicates(subset=["_tarih_dt"], keep="last")
-    .set_index("_tarih_dt")
-)
-
-if "Pd_Carpan" in df_sonor.columns:
-    def calc_pd_dd(row):
-        carpan = to_float_safe(row["Pd_Carpan"])
-        hisse = row["Hisse_Kodu"]
-        dt = row["_tarih_dt"]
-        if pd.isna(carpan) or pd.isna(dt) or dt not in price_lookup.index or hisse not in price_lookup.columns:
-            return ""
-        fiyat = to_float_safe(price_lookup.at[dt, hisse])
-        return "" if pd.isna(fiyat) else round(carpan * fiyat, 2)
-
-    df_sonor["PD-DD"] = df_sonor.apply(calc_pd_dd, axis=1)
-
-if "Fk_Carpan" in df_sonor.columns:
-    def calc_fk(row):
-        carpan = to_float_safe(row["Fk_Carpan"])
-        hisse = row["Hisse_Kodu"]
-        dt = row["_tarih_dt"]
-        if pd.isna(carpan) or pd.isna(dt) or dt not in price_lookup.index or hisse not in price_lookup.columns:
-            return ""
-        fiyat = to_float_safe(price_lookup.at[dt, hisse])
-        return "" if pd.isna(fiyat) else round(carpan * fiyat, 2)
-
-    df_sonor["F-K"] = df_sonor.apply(calc_fk, axis=1)
-
-df_sonor = df_sonor.drop(columns=["Pd_Carpan", "Fk_Carpan"], errors="ignore")
-
-# Son tarih için Piyasa Degeri ve Firma Degeri
-last_dt = df_sonor["_tarih_dt"].max()
-fiyat_last_row = price_lookup.loc[last_dt] if pd.notna(last_dt) and last_dt in price_lookup.index else pd.Series(dtype=float)
-
-df_netborc = pd.read_excel(path_pdfk, sheet_name="Netborc")
-df_netborc.columns = [str(c).strip() for c in df_netborc.columns]
-if "Tarih" in df_netborc.columns:
-    df_netborc["_tarih_dt"] = pd.to_datetime(df_netborc["Tarih"], dayfirst=True, errors="coerce")
-    nb_match = df_netborc.loc[df_netborc["_tarih_dt"] == last_dt]
-    netborc_last_row = nb_match.iloc[0] if not nb_match.empty else pd.Series(dtype=float)
-else:
-    netborc_last_row = df_netborc.iloc[0] if not df_netborc.empty else pd.Series(dtype=float)
-
-
-def calc_son_piyasa_ve_firma(row):
-    if pd.isna(last_dt) or row["_tarih_dt"] != last_dt:
-        return pd.Series(["", ""])
-
-    hisse = row["Hisse_Kodu"]
-    fiyat_val = to_float_safe(fiyat_last_row.get(hisse)) if hasattr(fiyat_last_row, "get") else np.nan
-    sermaye_val = to_float_safe(sermaye_last.get(hisse)) if hasattr(sermaye_last, "get") else np.nan
-
-    if pd.isna(fiyat_val) or pd.isna(sermaye_val):
-        return pd.Series(["", ""])
-
-    piyasa_degeri = fiyat_val * sermaye_val
-    nb_val = to_float_safe(netborc_last_row.get(hisse)) if hasattr(netborc_last_row, "get") else np.nan
-    firma_degeri = piyasa_degeri + (0.0 if pd.isna(nb_val) else nb_val)
-
-    return pd.Series([round(piyasa_degeri, 2), round(firma_degeri, 2)])
-
-
-df_sonor[["Piyasa Degeri", "Firma Degeri"]] = df_sonor.apply(calc_son_piyasa_ve_firma, axis=1)
-df_sonor = df_sonor.drop(columns=["_tarih_dt"])
-
-cols = list(df_sonor.columns)
-insert_cols = [c for c in ["PD-DD", "F-K", "Piyasa Degeri", "Firma Degeri"] if c in cols]
-if insert_cols:
-    base_idx = 2 if len(cols) >= 2 else len(cols)
-    before = [c for c in cols[:base_idx] if c not in insert_cols]
-    after = [c for c in cols[base_idx:] if c not in insert_cols]
-    df_sonor = df_sonor[before + insert_cols + after]
-
-df_sonor = clean_and_round(df_sonor)
-upload_df("Son_Tarihli_Oranlar", df_sonor)
-
-max_row = len(df_sonor) + 1
-ws_sonor = workbook.worksheet("Son_Tarihli_Oranlar")
-for target_col in ["Piyasa Degeri", "Firma Degeri"]:
-    if target_col in df_sonor.columns:
-        col_letter = col_idx_to_a1(list(df_sonor.columns).index(target_col))
-        ws_sonor.format(
-            f"{col_letter}2:{col_letter}{max_row}",
-            {"numberFormat": {"type": "NUMBER", "pattern": "#,##0.00"}},
+def clean_num(series: pd.Series) -> pd.Series:
+    if series.dtype == object:
+        s = (
+            series.astype(str)
+            .str.strip()
+            .str.replace(".", "", regex=False)
+            .str.replace(",", ".", regex=False)
         )
+        return pd.to_numeric(s, errors="coerce")
+    return pd.to_numeric(series, errors="coerce")
+
+
+def render_yabanci_orani(task: tuple[str, pd.Series]) -> str:
+    symbol, values = task
+    fig, ax = plt.subplots(figsize=(3.2, 1.3), dpi=100)
+    fig.patch.set_facecolor("#FFFFFF")
+    ax.set_facecolor("#FFFFFF")
+
+    x = range(len(values))
+    ax.plot(x, values, color="#1565C0", linewidth=1.15, zorder=3)
+
+    ax.axis("off")
+    ax.margins(x=0.01, y=0.06)
+    plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
+
+    out_path = CHART_OUT_DIR / f"{symbol}.png"
+    fig.savefig(out_path, dpi=100)
+    plt.close(fig)
+
+    with Image.open(out_path) as im:
+        im.convert("P", palette=Image.ADAPTIVE, colors=32).save(out_path, optimize=True)
+
+    return symbol
+
+
+def build_yabanci_orani_tasks(pivot_df: pd.DataFrame, takip_hisseler: list[str]) -> list[tuple[str, pd.Series]]:
+    df_ltr = pivot_df.iloc[:MAX_BARS].iloc[::-1].reset_index(drop=True)
+    df_ltr.columns = df_ltr.columns.astype(str).str.strip().str.upper()
+
+    tasks: list[tuple[str, pd.Series]] = []
+    for sym in takip_hisseler:
+        if sym not in df_ltr.columns:
+            continue
+        s = clean_num(df_ltr[sym]).dropna().reset_index(drop=True)
+        if not s.empty:
+            tasks.append((sym, s))
+    return tasks
+
+
+def main() -> None:
+    dates, hisseler = load_dates_and_hisseler(DATES_FILE)
+    current_hash = calc_hisse_hash(hisseler)
+
+    prev_path = find_previous_xlsx()
+    prev_pivot, prev_hash = load_previous_state(prev_path) if prev_path else (None, None)
+
+    hisse_changed = prev_pivot is None or prev_hash != current_hash
+    if hisse_changed:
+        logger.info("Hisse listesi değişti veya önceki artifact yok; tüm veri sıfırdan çekilecek.")
+        target_dates = dates[:MAX_ROWS]
+        new_pivot = fetch_pivot_for_dates(target_dates, dates, hisseler)
+        if new_pivot.empty:
+            logger.warning("Veri yok")
+            return
+        pivot_df = new_pivot
+    else:
+        existing_dates = set(prev_pivot.index)
+        missing_dates = [d for d in dates if d not in existing_dates]
+        logger.info(f"Hisse listesi aynı. Önceki satır: {len(prev_pivot)}, yeni tarih: {len(missing_dates)}")
+
+        base = prev_pivot.reindex(columns=hisseler)
+        if missing_dates:
+            delta_pivot = fetch_pivot_for_dates(missing_dates, dates, hisseler)
+            if not delta_pivot.empty:
+                delta = delta_pivot.reindex(columns=hisseler)
+                pivot_df = delta.combine_first(base)
+            else:
+                pivot_df = base
+        else:
+            pivot_df = base
+
+    pivot_df = pivot_df[~pivot_df.index.duplicated(keep="last")]
+    pivot_df = pivot_df.sort_index(ascending=True).ffill().sort_index(ascending=False)
+    pivot_df = pivot_df.iloc[:MAX_ROWS].sort_index(axis=1)
+    if pivot_df.empty:
+        logger.warning("Pivot tablosu boş, Excel yazımı atlandı.")
+        return
+
+    pivot_excel = pivot_df.copy()
+    pivot_excel.index = pivot_excel.index.strftime("%d.%m.%Y")
+
+    latest_dt = pivot_df.index[0]
+    latest_str = latest_dt.strftime("%d.%m.%Y")
+    latest_series = pd.to_numeric(pivot_df.loc[latest_dt], errors="coerce").round(2)
+    latest_df = pd.DataFrame(
+        {
+            "Tarih": latest_str,
+            "Hisse Kodu": latest_series.index,
+            "Yabanci Oran%": latest_series.values,
+        }
+    ).reset_index(drop=True)
+
+    meta_df = pd.DataFrame(
+        [
+            {"key": "hisse_hash", "value": current_hash},
+            {"key": "hisse_count", "value": str(len(hisseler))},
+            {"key": "row_count", "value": str(len(pivot_excel))},
+        ]
+    )
+
+    atomic_write_xlsx(
+        OUTPUT_FILE,
+        {
+            "Pivot": pivot_excel,
+            "Son_Tarih": latest_df,
+            "Meta": meta_df,
+        },
+    )
+    logger.info(f"{pivot_excel.shape} boyutlu pivot '{OUTPUT_FILE}' dosyasına yazıldı.")
+
+    for old_png in CHART_OUT_DIR.glob("*.png"):
+        old_png.unlink(missing_ok=True)
+
+    tasks = build_yabanci_orani_tasks(pivot_df, hisseler)
+    logger.info(f"Yabancı oranı PNG görev sayısı: {len(tasks)}")
+    if tasks:
+        with ProcessPoolExecutor() as pool:
+            done = list(pool.map(render_yabanci_orani, tasks))
+        logger.info(f"{len(done)} adet PNG '{CHART_OUT_DIR}' klasörüne yazıldı.")
+
+
+if __name__ == "__main__":
+    main()
