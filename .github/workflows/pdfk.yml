@@ -44,55 +44,64 @@ jobs:
             const prevDir = 'prev_in';
             fs.mkdirSync(prevDir, { recursive: true });
 
-            const runs = await github.rest.actions.listWorkflowRuns({
-              owner,
-              repo,
-              workflow_id: context.workflow,
-              status: 'completed',
-              conclusion: 'success',
-              per_page: 10
-            });
+            let candidateRuns = [];
+            try {
+              const runs = await github.rest.actions.listWorkflowRunsForRepo({
+                owner,
+                repo,
+                status: 'completed',
+                per_page: 50
+              });
+              candidateRuns = runs.data.workflow_runs.filter(
+                r => r.id !== context.runId && r.name === 'pdfk-all' && r.conclusion === 'success'
+              );
+            } catch (err) {
+              console.log(`Onceki run listelenemedi (${err.status || err.message}), tam cekime geciliyor.`);
+            }
 
-            const candidateRuns = runs.data.workflow_runs.filter(r => r.id !== context.runId);
             let restored = false;
 
             for (const run of candidateRuns) {
-              const arts = await github.rest.actions.listWorkflowRunArtifacts({
-                owner,
-                repo,
-                run_id: run.id
-              });
-              const target = arts.data.artifacts.find(a => a.name === 'pdfk_ciktilari');
-              if (!target) continue;
+              try {
+                const arts = await github.rest.actions.listWorkflowRunArtifacts({
+                  owner,
+                  repo,
+                  run_id: run.id
+                });
+                const target = arts.data.artifacts.find(a => a.name === 'pdfk_ciktilari');
+                if (!target) continue;
 
-              const dl = await github.rest.actions.downloadArtifact({
-                owner,
-                repo,
-                artifact_id: target.id,
-                archive_format: 'zip'
-              });
+                const dl = await github.rest.actions.downloadArtifact({
+                  owner,
+                  repo,
+                  artifact_id: target.id,
+                  archive_format: 'zip'
+                });
 
-              const tmpDir = '/tmp/prev_pdfk_art';
-              const zipPath = '/tmp/prev_pdfk_art.zip';
-              fs.rmSync(tmpDir, { recursive: true, force: true });
-              fs.mkdirSync(tmpDir, { recursive: true });
+                const tmpDir = '/tmp/prev_pdfk_art';
+                const zipPath = '/tmp/prev_pdfk_art.zip';
+                fs.rmSync(tmpDir, { recursive: true, force: true });
+                fs.mkdirSync(tmpDir, { recursive: true });
 
-              const res = await fetch(dl.url);
-              if (!res.ok) continue;
-              fs.writeFileSync(zipPath, Buffer.from(await res.arrayBuffer()));
-              execSync(`unzip -qo "${zipPath}" -d "${tmpDir}"`);
+                const res = await fetch(dl.url);
+                if (!res.ok) continue;
+                fs.writeFileSync(zipPath, Buffer.from(await res.arrayBuffer()));
+                execSync(`unzip -qo "${zipPath}" -d "${tmpDir}"`);
 
-              const srcFile = path.join(tmpDir, 'ziraat_dikeytablo.xlsx');
-              if (fs.existsSync(srcFile)) {
-                fs.copyFileSync(srcFile, path.join(prevDir, 'ziraat_dikeytablo.xlsx'));
-                console.log(`Onceki ziraat_dikeytablo alindi (run_id=${run.id}).`);
-                restored = true;
-                break;
+                const srcFile = path.join(tmpDir, 'ziraat_dikeytablo.xlsx');
+                if (fs.existsSync(srcFile)) {
+                  fs.copyFileSync(srcFile, path.join(prevDir, 'ziraat_dikeytablo.xlsx'));
+                  console.log(`Onceki ziraat_dikeytablo alindi (run_id=${run.id}).`);
+                  restored = true;
+                  break;
+                }
+              } catch (err) {
+                console.log(`Run ${run.id} artifact okunamadi: ${err.message}`);
               }
             }
 
             if (!restored) {
-              console.log('Onceki artifactta ziraat_dikeytablo bulunamadi, tam 500 gunluk cekim yapilacak.');
+              console.log('Onceki artifact bulunamadi, tam 500 gunluk cekim yapilacak.');
             }
 
       - name: Run vert script
