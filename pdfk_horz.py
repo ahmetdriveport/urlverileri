@@ -4,15 +4,18 @@ import numpy as np
 import pandas as pd
 from tarih_ayar import secili_tarihleri_bul
 
+IN_XLSX = os.environ.get("IN_XLSX", "ziraat_dikeytablo.xlsx")
+OUT_XLSX = os.environ.get("OUT_XLSX", "ziraat_yataytablo.xlsx")
+
 df_dates = pd.read_csv("data/dates.csv", encoding="utf-8")
 codes = df_dates.iloc[:, 1].dropna().astype(str).str.strip().str.upper().tolist()
 tarih_list = df_dates.iloc[:, 0].dropna().astype(str).str.strip().tolist()
 master_dates = secili_tarihleri_bul(tarih_list)
 
-if not os.path.exists("pdfk_vert.xlsx"):
-    raise FileNotFoundError("❌ pdfk_vert.xlsx bulunamadı. Önce vert script çalışmalı.")
+if not os.path.exists(IN_XLSX):
+    raise FileNotFoundError(f"❌ {IN_XLSX} bulunamadı. Önce vert script çalışmalı.")
 
-df_src = pd.read_excel("pdfk_vert.xlsx", engine="openpyxl")
+df_src = pd.read_excel(IN_XLSX, engine="openpyxl")
 df_src.columns = df_src.columns.str.strip()
 df_src["Hisse_Kodu"] = df_src["Hisse_Kodu"].astype(str).str.strip().str.upper()
 df_src["Tarih"] = pd.to_datetime(df_src["Tarih"].astype(str), format="%d.%m.%Y", errors="coerce")
@@ -94,7 +97,7 @@ def safe(x):
     )
 
 
-artifact = "pdfk_horz.xlsx"
+artifact = OUT_XLSX
 with pd.ExcelWriter(artifact, engine="openpyxl") as w:
     for name, df in pivot_tables.items():
         df.to_excel(w, sheet_name=name[:30], index=False)
