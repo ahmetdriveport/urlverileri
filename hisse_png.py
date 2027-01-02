@@ -14,6 +14,7 @@ KINDS = (
     "fiyat_ema",
     "macd",
     "bollinger",
+    "bollinger_100",
     "rsi",
     "diosc",
     "hacim",
@@ -109,7 +110,7 @@ def render(job: tuple[str, str, pd.DataFrame]) -> tuple[str, str]:
         ax.axhline(0, color="#757575", lw=0.65, alpha=0.85, zorder=2)
         ax.plot(x, df["MACD"], color="#1565C0", lw=1.0, zorder=3)
         ax.plot(x, df["Sinyal"], color="#D32F2F", lw=0.9, zorder=4)
-    elif kind == "bollinger":
+    elif kind in ("bollinger", "bollinger_100"):
         for c, col, lw in (
             ("#1565C0", "BB_Ust", 0.75),
             ("#1565C0", "BB_Alt", 0.75),
@@ -142,7 +143,7 @@ def render(job: tuple[str, str, pd.DataFrame]) -> tuple[str, str]:
     ax.axis("off")
     ax.margins(
         x=0.01,
-        y=0.06 if kind in ("fiyat_ema", "bollinger", "hacim") else (0.0 if kind in ("rsi", "hisse_vs_xu100", "hisse_vs_sektor") else 0.08),
+        y=0.06 if kind in ("fiyat_ema", "bollinger", "bollinger_100", "hacim") else (0.0 if kind in ("rsi", "hisse_vs_xu100", "hisse_vs_sektor") else 0.08),
     )
     save_png(fig, DIRS[kind] / f"{sym}.png")
     return kind, sym
@@ -173,10 +174,12 @@ def main() -> None:
 
     jobs: list[tuple[str, str, pd.DataFrame]] = []
 
-    def pack(kind: str, sym: str, mapping: dict[str, pd.DataFrame | None]) -> None:
+    def pack(kind: str, sym: str, mapping: dict[str, pd.DataFrame | None], tail_bars: int | None = None) -> None:
         if any(df is None or sym not in df.columns for df in mapping.values()):
             return
         d = pd.DataFrame({out_col: num(df[sym]) for out_col, df in mapping.items()}).dropna(how="all").reset_index(drop=True)
+        if tail_bars is not None:
+            d = d.tail(tail_bars).reset_index(drop=True)
         if not d.empty:
             jobs.append((kind, sym, d))
 
@@ -184,6 +187,7 @@ def main() -> None:
         pack("fiyat_ema", sym, {"Kapanış": close, "EMA_23": ind["EMA_23"], "EMA_50": ind["EMA_50"], "EMA_100": ind["EMA_100"]})
         pack("macd", sym, {"MACD": ind["MACD"], "Sinyal": ind["Sinyal"], "Histogram": ind["Histogram"]})
         pack("bollinger", sym, {"Kapanış": close, "BB_Ust": ind["BB_Ust"], "BB_Orta": ind["BB_Orta"], "BB_Alt": ind["BB_Alt"]})
+        pack("bollinger_100", sym, {"Kapanış": close, "BB_Ust": ind["BB_Ust"], "BB_Orta": ind["BB_Orta"], "BB_Alt": ind["BB_Alt"]}, tail_bars=100)
         pack("rsi", sym, {"RSI": ind["RSI"]})
         pack("diosc", sym, {"DIOSC": ind["DIOSC"]})
         pack("hacim", sym, {"Hacim20": ind["Hacim 20"], "Hacim50": ind["Hacim 50"]})
