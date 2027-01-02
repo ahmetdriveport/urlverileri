@@ -126,7 +126,7 @@ jobs:
           ENDEKS_GETIRI_XLSX: endeks_getiri.xlsx
           HISSE_INDIKATOR_XLSX: hisse_indikator.xlsx
           HISSE_GETIRI_XLSX: hisse_getiri.xlsx
-          OUT_XLSX: hisse_pazar_sektor_dolasim.xlsx
+          OUT_XLSX: hisse_sektor_endeks_kiyasi.xlsx
         run: |
           python endeks_indikator.py
           python endeks_getiri.py
@@ -136,7 +136,7 @@ jobs:
 
       - name: Cikti dosyalarini dogrula
         run: |
-          for f in endeks_indikator.xlsx endeks_getiri.xlsx hisse_indikator.xlsx hisse_getiri.xlsx hisse_pazar_sektor_dolasim.xlsx; do
+          for f in endeks_indikator.xlsx endeks_getiri.xlsx hisse_indikator.xlsx hisse_getiri.xlsx hisse_sektor_endeks_kiyasi.xlsx; do
             test -f "$f"
           done
 
@@ -149,14 +149,14 @@ jobs:
             endeks_getiri.xlsx
             hisse_indikator.xlsx
             hisse_getiri.xlsx
-            hisse_pazar_sektor_dolasim.xlsx
+            hisse_sektor_endeks_kiyasi.xlsx
           retention-days: 6
 
       - name: Hisse PNG grafiklerini uret
         env:
           HISSE_XLSX: artifacts/hisse_fiyat/hisse_fiyat.xlsx
           HISSE_INDIKATOR_XLSX: hisse_indikator.xlsx
-          KIYAS_XLSX: hisse_pazar_sektor_dolasim.xlsx
+          KIYAS_XLSX: hisse_sektor_endeks_kiyasi.xlsx
           CHART_OUT_DIR: hisse-charts
         run: python hisse_png.py
 
@@ -164,7 +164,7 @@ jobs:
         env:
           ENDEKS_XLSX: artifacts/endeks_fiyat/endeks_fiyat.xlsx
           ENDEKS_INDIKATOR_XLSX: endeks_indikator.xlsx
-          KIYAS_XLSX: hisse_pazar_sektor_dolasim.xlsx
+          KIYAS_XLSX: hisse_sektor_endeks_kiyasi.xlsx
           ENDKS_CHART_OUT_DIR: endeks-charts
         run: python endeks_png.py
 
