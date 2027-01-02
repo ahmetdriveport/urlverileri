@@ -8,7 +8,8 @@ import requests
 from tarih_ayar import secili_tarihleri_bul
 
 BASE_URL = os.environ.get("PDFK")
-PREV_XLSX = os.environ.get("ONCEKI_PDFK_XLSX", "prev_in/pdfk_vert.xlsx")
+PREV_XLSX = os.environ.get("ONCEKI_PDFK_XLSX", "prev_in/ziraat_dikeytablo.xlsx")
+OUT_XLSX = os.environ.get("OUT_XLSX", "ziraat_dikeytablo.xlsx")
 BILANCO_COLS = ["Ozkaynak", "Sermaye", "Aktifler", "Netborc", "Yillik_Kar"]
 
 
@@ -139,7 +140,7 @@ def main():
 
     df_birlesik = pd.concat(parcalar, ignore_index=True)
     if df_birlesik.empty:
-        raise ValueError("❌ Hiç veri bulunamadı, pdfk_vert.xlsx oluşturulamadı.")
+        raise ValueError(f"❌ Hiç veri bulunamadı, {OUT_XLSX} oluşturulamadı.")
 
     df_birlesik = df_birlesik.dropna(subset=["Tarih_dt"]).drop_duplicates(
         subset=["Tarih_dt", "Hisse_Kodu"], keep="last"
@@ -173,8 +174,8 @@ def main():
         df_final[col] = df_final[col].apply(lambda x: "" if pd.isna(x) else str(int(x)))
 
     out_cols = ["Tarih", "Hisse_Kodu"] + BILANCO_COLS
-    df_final[out_cols].to_excel("pdfk_vert.xlsx", index=False, engine="openpyxl")
-    print("✅ Artifact oluşturuldu: pdfk_vert.xlsx")
+    df_final[out_cols].to_excel(OUT_XLSX, index=False, engine="openpyxl")
+    print(f"✅ Artifact oluşturuldu: {OUT_XLSX}")
 
 
 if __name__ == "__main__":
