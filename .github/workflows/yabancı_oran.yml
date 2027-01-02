@@ -1,134 +1,219 @@
-name: yabanci_orani
+#!/usr/bin/env python3
+import json
+import math
+import gspread
+import numpy as np
+import pandas as pd
+from google.oauth2.service_account import Credentials
 
-on:
-  workflow_dispatch:
+path_fiyat = "downloaded_artifacts/hisse_fiyat/hisse_fiyat.xlsx"
+path_pdfk = "downloaded_artifacts/pdfk_ciktilari/ziraat_yataytablo.xlsx"
 
-permissions:
-  contents: write
-  actions: read
+df_fiyat = pd.read_excel(path_fiyat, sheet_name="Kapanış", decimal=",")
+df_fiyat.columns = [str(c).strip() for c in df_fiyat.columns]
+df_fiyat["_tarih_dt"] = pd.to_datetime(df_fiyat["Tarih"], dayfirst=True, errors="coerce")
 
-jobs:
-  run-script:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
+with open("GOOGLE_CREDENTIALS_JSON", "r", encoding="utf-8") as f:
+    creds_data = json.load(f)
+creds_data["private_key"] = creds_data["private_key"].replace("\\n", "\n")
+with open("GOOGLE_CREDENTIALS_FIXED.json", "w", encoding="utf-8") as f:
+    json.dump(creds_data, f)
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: "pip"
+SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
+creds = Credentials.from_service_account_file("GOOGLE_CREDENTIALS_FIXED.json", scopes=SCOPES)
+client = gspread.authorize(creds)
 
-      - name: Install Chrome
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y google-chrome-stable
+with open("GOOGLE_SHEETS_JSON", "r", encoding="utf-8") as f:
+    sheets = json.load(f)
+SPREADSHEET_ID = sheets["temel_oran"]
+workbook = client.open_by_key(SPREADSHEET_ID)
 
-      - name: Install dependencies
-        run: |
-          pip install --upgrade pip
-          pip install --upgrade requests pandas selenium webdriver-manager openpyxl matplotlib pillow
 
-      - name: Onceki yabanci_oran artifact bul
-        id: prev_run
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          RUN_ID=$(curl -fsSL \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${REPO}/actions/runs?status=success&per_page=100" \
-            | python3 -c "import sys,json; d=json.load(sys.stdin); r=[x for x in d.get('workflow_runs',[]) if x.get('name')=='yabanci_orani']; print(r[0]['id'] if r else '')")
-          if [ -z "$RUN_ID" ]; then
-            echo "Onceki basarili run bulunamadi."
-            exit 1
-          fi
-          echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
+def col_idx_to_a1(idx_zero_based: int) -> str:
+    result = ""
+    n = idx_zero_based + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        result = chr(65 + rem) + result
+    return result
 
-      - name: Onceki yabanci_oran artifact indir
-        if: steps.prev_run.outcome == 'success'
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: yabancı_oran
-          path: prev_artifact
-          run-id: ${{ steps.prev_run.outputs.run_id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Run yabanci_orani
-        env:
-          GAIJIN: ${{ secrets.GAIJIN }}
-          YABANCI_ORANI: ${{ secrets.GAIJIN }}
-          PREV_ARTIFACT_DIR: prev_artifact
-          OUT_XLSX: yabanci_orani.xlsx
-          CHART_OUT_DIR: yabanci_orani-charts
-        run: python yabanci_orani.py
+def to_float_safe(val):
+    if val is None or (isinstance(val, float) and (math.isnan(val) or math.isinf(val))):
+        return np.nan
+    if isinstance(val, str):
+        s = val.strip()
+        if not s or s.lower() in {"nan", "none", "nat", "<na>"}:
+            return np.nan
+        s = s.replace(" ", "").replace(",", ".")
+        try:
+            return float(s)
+        except ValueError:
+            return np.nan
+    try:
+        out = float(val)
+        return np.nan if (math.isnan(out) or math.isinf(out)) else out
+    except (TypeError, ValueError):
+        return np.nan
 
-      - name: Check generated outputs
-        run: |
-          ls -la yabanci_orani.xlsx || true
-          ls -la yabanci_orani-charts/yabanci_orani_png | head -n 20 || true
 
-      - name: Upload Excel artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: yabancı_oran
-          path: yabanci_orani.xlsx
-          retention-days: 6
-          if-no-files-found: ignore
+def clean_and_round(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+    for c in out.columns:
+        if c == "Tarih":
+            out[c] = out[c].fillna("").astype(str)
+            continue
+        if c == "Hisse_Kodu":
+            out[c] = out[c].fillna("").astype(str).str.strip().str.upper()
+            continue
+        num_s = out[c].map(to_float_safe)
+        if num_s.notna().any():
+            out[c] = num_s.map(lambda x: "" if pd.isna(x) else round(float(x), 2))
+        else:
+            out[c] = out[c].fillna("").astype(str)
+    return out
 
-      - name: Upload PNG artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: yabanci_orani-charts-png
-          path: yabanci_orani-charts/yabanci_orani_png/*.png
-          retention-days: 6
-          if-no-files-found: ignore
 
-      - name: Push PNGs to yabanci_orani-charts branch
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
+def multiply_pivot_by_price(df_carpan: pd.DataFrame, df_price: pd.DataFrame) -> pd.DataFrame:
+    left = df_carpan.copy()
+    left.columns = [str(c).strip() for c in left.columns]
+    left["_tarih_dt"] = pd.to_datetime(left["Tarih"], dayfirst=True, errors="coerce")
 
-          SRC_DIR="yabanci_orani-charts/yabanci_orani_png"
-          if [ ! -d "${SRC_DIR}" ] || [ -z "$(find "${SRC_DIR}" -type f -name '*.png' | head -n 1)" ]; then
-            echo "PNG bulunamadi, yabanci_orani-charts branch push atlandi."
-            exit 0
-          fi
+    right = df_price.set_index("_tarih_dt")
+    right = right[~right.index.isna()]
+    right = right[~right.index.duplicated(keep="last")]
 
-          rm -rf /tmp/yabanci_orani_charts_work /tmp/yabanci_orani_charts_repo
-          mkdir -p /tmp/yabanci_orani_charts_work/yabanci_orani_png
-          cp -a "${SRC_DIR}/." /tmp/yabanci_orani_charts_work/yabanci_orani_png/
+    out = left.copy()
+    for col in left.columns:
+        if col in {"Tarih", "_tarih_dt"}:
+            continue
+        c_num = left[col].map(to_float_safe)
+        if col in right.columns:
+            p_series = left["_tarih_dt"].map(right[col]).map(to_float_safe)
+            out[col] = c_num * p_series
+        else:
+            out[col] = np.nan
 
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+    return out.drop(columns=["_tarih_dt"])
 
-          REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
-          if git ls-remote --exit-code --heads origin yabanci_orani-charts >/dev/null 2>&1; then
-            git clone --depth 1 --branch yabanci_orani-charts "${REMOTE_URL}" /tmp/yabanci_orani_charts_repo
-            rm -rf /tmp/yabanci_orani_charts_repo/yabanci_orani_png
-            mkdir -p /tmp/yabanci_orani_charts_repo/yabanci_orani_png
-            cp -a /tmp/yabanci_orani_charts_work/yabanci_orani_png/. /tmp/yabanci_orani_charts_repo/yabanci_orani_png/
+def upload_df(ws_name: str, df: pd.DataFrame) -> None:
+    ws = workbook.worksheet(ws_name)
+    ws.clear()
+    ws.update([df.columns.values.tolist()] + df.values.tolist(), value_input_option="USER_ENTERED")
 
-            git -C /tmp/yabanci_orani_charts_repo add -f yabanci_orani_png
-            if git -C /tmp/yabanci_orani_charts_repo diff --cached --quiet; then
-              echo "Degisiklik yok, push atlandi."
-            else
-              git -C /tmp/yabanci_orani_charts_repo commit -m "Update yabanci_orani PNG charts (${GITHUB_RUN_NUMBER})"
-              git -C /tmp/yabanci_orani_charts_repo push origin yabanci_orani-charts
-            fi
-          else
-            git -C /tmp/yabanci_orani_charts_work init -b yabanci_orani-charts
-            git -C /tmp/yabanci_orani_charts_work add -f yabanci_orani_png
-            git -C /tmp/yabanci_orani_charts_work commit -m "Initial yabanci_orani-charts PNG charts (${GITHUB_RUN_NUMBER})"
-            git -C /tmp/yabanci_orani_charts_work remote add origin "${REMOTE_URL}"
-            git -C /tmp/yabanci_orani_charts_work push -u origin yabanci_orani-charts
-          fi
+
+# Direkt tablolar
+for s in ["Ozkaynak", "Aktifler", "Netborc", "Yillik_Kar"]:
+    df = pd.read_excel(path_pdfk, sheet_name=s)
+    upload_df(s, clean_and_round(df))
+
+# Sermaye
+df_sermaye = pd.read_excel(path_pdfk, sheet_name="Sermaye")
+sermaye_last = df_sermaye.iloc[0]
+upload_df("Sermaye", clean_and_round(df_sermaye))
+
+# PD-DD
+df_pd = pd.read_excel(path_pdfk, sheet_name="Pd_Carpan")
+df_pd_dd = multiply_pivot_by_price(df_pd, df_fiyat)
+upload_df("PD-DD", clean_and_round(df_pd_dd))
+
+# F-K
+df_fk = pd.read_excel(path_pdfk, sheet_name="Fk_Carpan")
+df_fk_new = multiply_pivot_by_price(df_fk, df_fiyat)
+upload_df("F-K", clean_and_round(df_fk_new))
+
+# Son_Tarihli_Oranlar
+df_sonor = pd.read_excel(path_pdfk, sheet_name="Son_Tarihli_Oranlar")
+df_sonor.columns = [str(c).strip() for c in df_sonor.columns]
+df_sonor = df_sonor.drop(columns=["Ozkarlilik", "Aktifkarlilik", "Msci"], errors="ignore")
+df_sonor["Hisse_Kodu"] = df_sonor["Hisse_Kodu"].astype(str).str.strip().str.upper()
+df_sonor["_tarih_dt"] = pd.to_datetime(df_sonor["Tarih"], dayfirst=True, errors="coerce")
+
+price_lookup = (
+    df_fiyat.dropna(subset=["_tarih_dt"])
+    .drop_duplicates(subset=["_tarih_dt"], keep="last")
+    .set_index("_tarih_dt")
+)
+
+if "Pd_Carpan" in df_sonor.columns:
+    def calc_pd_dd(row):
+        carpan = to_float_safe(row["Pd_Carpan"])
+        hisse = row["Hisse_Kodu"]
+        dt = row["_tarih_dt"]
+        if pd.isna(carpan) or pd.isna(dt) or dt not in price_lookup.index or hisse not in price_lookup.columns:
+            return ""
+        fiyat = to_float_safe(price_lookup.at[dt, hisse])
+        return "" if pd.isna(fiyat) else round(carpan * fiyat, 2)
+
+    df_sonor["PD-DD"] = df_sonor.apply(calc_pd_dd, axis=1)
+
+if "Fk_Carpan" in df_sonor.columns:
+    def calc_fk(row):
+        carpan = to_float_safe(row["Fk_Carpan"])
+        hisse = row["Hisse_Kodu"]
+        dt = row["_tarih_dt"]
+        if pd.isna(carpan) or pd.isna(dt) or dt not in price_lookup.index or hisse not in price_lookup.columns:
+            return ""
+        fiyat = to_float_safe(price_lookup.at[dt, hisse])
+        return "" if pd.isna(fiyat) else round(carpan * fiyat, 2)
+
+    df_sonor["F-K"] = df_sonor.apply(calc_fk, axis=1)
+
+df_sonor = df_sonor.drop(columns=["Pd_Carpan", "Fk_Carpan"], errors="ignore")
+
+# Son tarih için Piyasa Degeri ve Firma Degeri
+last_dt = df_sonor["_tarih_dt"].max()
+fiyat_last_row = price_lookup.loc[last_dt] if pd.notna(last_dt) and last_dt in price_lookup.index else pd.Series(dtype=float)
+
+df_netborc = pd.read_excel(path_pdfk, sheet_name="Netborc")
+df_netborc.columns = [str(c).strip() for c in df_netborc.columns]
+if "Tarih" in df_netborc.columns:
+    df_netborc["_tarih_dt"] = pd.to_datetime(df_netborc["Tarih"], dayfirst=True, errors="coerce")
+    nb_match = df_netborc.loc[df_netborc["_tarih_dt"] == last_dt]
+    netborc_last_row = nb_match.iloc[0] if not nb_match.empty else pd.Series(dtype=float)
+else:
+    netborc_last_row = df_netborc.iloc[0] if not df_netborc.empty else pd.Series(dtype=float)
+
+
+def calc_son_piyasa_ve_firma(row):
+    if pd.isna(last_dt) or row["_tarih_dt"] != last_dt:
+        return pd.Series(["", ""])
+
+    hisse = row["Hisse_Kodu"]
+    fiyat_val = to_float_safe(fiyat_last_row.get(hisse)) if hasattr(fiyat_last_row, "get") else np.nan
+    sermaye_val = to_float_safe(sermaye_last.get(hisse)) if hasattr(sermaye_last, "get") else np.nan
+
+    if pd.isna(fiyat_val) or pd.isna(sermaye_val):
+        return pd.Series(["", ""])
+
+    piyasa_degeri = fiyat_val * sermaye_val
+    nb_val = to_float_safe(netborc_last_row.get(hisse)) if hasattr(netborc_last_row, "get") else np.nan
+    firma_degeri = piyasa_degeri + (0.0 if pd.isna(nb_val) else nb_val)
+
+    return pd.Series([round(piyasa_degeri, 2), round(firma_degeri, 2)])
+
+
+df_sonor[["Piyasa Degeri", "Firma Degeri"]] = df_sonor.apply(calc_son_piyasa_ve_firma, axis=1)
+df_sonor = df_sonor.drop(columns=["_tarih_dt"])
+
+cols = list(df_sonor.columns)
+insert_cols = [c for c in ["PD-DD", "F-K", "Piyasa Degeri", "Firma Degeri"] if c in cols]
+if insert_cols:
+    base_idx = 2 if len(cols) >= 2 else len(cols)
+    before = [c for c in cols[:base_idx] if c not in insert_cols]
+    after = [c for c in cols[base_idx:] if c not in insert_cols]
+    df_sonor = df_sonor[before + insert_cols + after]
+
+df_sonor = clean_and_round(df_sonor)
+upload_df("Son_Tarihli_Oranlar", df_sonor)
+
+max_row = len(df_sonor) + 1
+ws_sonor = workbook.worksheet("Son_Tarihli_Oranlar")
+for target_col in ["Piyasa Degeri", "Firma Degeri"]:
+    if target_col in df_sonor.columns:
+        col_letter = col_idx_to_a1(list(df_sonor.columns).index(target_col))
+        ws_sonor.format(
+            f"{col_letter}2:{col_letter}{max_row}",
+            {"numberFormat": {"type": "NUMBER", "pattern": "#,##0.00"}},
+        )
