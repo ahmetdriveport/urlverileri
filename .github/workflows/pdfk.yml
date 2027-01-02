@@ -36,7 +36,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install requests pandas numpy openpyxl pytz
 
-      - name: Onceki pdfk_vert dosyasini hedef branchten al
+      - name: Onceki ziraat_dikeytablo dosyasini hedef branchten al
         env:
           TARGET_BRANCH: ${{ inputs.target_branch || 'data' }}
         run: |
@@ -44,20 +44,24 @@ jobs:
           mkdir -p prev_in
           git fetch origin "$TARGET_BRANCH" --depth=1 2>/dev/null || true
           if git show-ref --verify --quiet "refs/remotes/origin/$TARGET_BRANCH"; then
-            git show "origin/$TARGET_BRANCH:pdfk_vert.xlsx" > prev_in/pdfk_vert.xlsx 2>/dev/null || rm -f prev_in/pdfk_vert.xlsx
+            git show "origin/$TARGET_BRANCH:ziraat_dikeytablo.xlsx" > prev_in/ziraat_dikeytablo.xlsx 2>/dev/null || rm -f prev_in/ziraat_dikeytablo.xlsx
           fi
-          if [ -s prev_in/pdfk_vert.xlsx ]; then
-            echo "Onceki pdfk_vert hazir: prev_in/pdfk_vert.xlsx"
+          if [ -s prev_in/ziraat_dikeytablo.xlsx ]; then
+            echo "Onceki ziraat_dikeytablo hazir: prev_in/ziraat_dikeytablo.xlsx"
           else
-            echo "Onceki pdfk_vert bulunamadi, tam 500 gunluk cekim yapilacak."
+            echo "Onceki ziraat_dikeytablo bulunamadi, tam 500 gunluk cekim yapilacak."
           fi
 
       - name: Run vert script
         env:
-          ONCEKI_PDFK_XLSX: prev_in/pdfk_vert.xlsx
+          ONCEKI_PDFK_XLSX: prev_in/ziraat_dikeytablo.xlsx
+          OUT_XLSX: ziraat_dikeytablo.xlsx
         run: python pdfk_vert.py
 
       - name: Run horz script
+        env:
+          IN_XLSX: ziraat_dikeytablo.xlsx
+          OUT_XLSX: ziraat_yataytablo.xlsx
         run: python pdfk_horz.py
 
       - name: Cikti artifact yukle
@@ -65,8 +69,8 @@ jobs:
         with:
           name: pdfk_ciktilari
           path: |
-            pdfk_vert.xlsx
-            pdfk_horz.xlsx
+            ziraat_dikeytablo.xlsx
+            ziraat_yataytablo.xlsx
           retention-days: 6
 
       - name: Push Excel files to target branch
@@ -78,8 +82,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           mkdir -p /tmp/pdfk-out
-          cp pdfk_vert.xlsx pdfk_horz.xlsx /tmp/pdfk-out/
-          rm -f pdfk_vert.xlsx pdfk_horz.xlsx
+          cp ziraat_dikeytablo.xlsx ziraat_yataytablo.xlsx /tmp/pdfk-out/
+          rm -f ziraat_dikeytablo.xlsx ziraat_yataytablo.xlsx
 
           git fetch origin "$TARGET_BRANCH" --depth=1 2>/dev/null || true
           if git show-ref --verify --quiet "refs/remotes/origin/$TARGET_BRANCH"; then
@@ -89,8 +93,8 @@ jobs:
             git rm -rf . 2>/dev/null || true
           fi
 
-          cp /tmp/pdfk-out/pdfk_vert.xlsx /tmp/pdfk-out/pdfk_horz.xlsx .
-          git add pdfk_vert.xlsx pdfk_horz.xlsx
+          cp /tmp/pdfk-out/ziraat_dikeytablo.xlsx /tmp/pdfk-out/ziraat_yataytablo.xlsx .
+          git add ziraat_dikeytablo.xlsx ziraat_yataytablo.xlsx
 
           if git diff --cached --quiet; then
             echo "Degisiklik yok, commit atlandi."
