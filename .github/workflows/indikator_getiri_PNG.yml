@@ -14,7 +14,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
   actions: read
 
 jobs:
@@ -168,19 +168,53 @@ jobs:
           ENDKS_CHART_OUT_DIR: endeks-charts
         run: python endeks_png.py
 
-      - name: Hisse PNG artifact yukle
-        uses: actions/upload-artifact@v4
-        with:
-          name: hisse_charts_png
-          path: hisse-charts
-          retention-days: 6
+      - name: PNG klasorlerini hisse-charts ve endeks-charts branch'lerine pushla
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
 
-      - name: Endeks PNG artifact yukle
-        uses: actions/upload-artifact@v4
-        with:
-          name: endeks_charts_png
-          path: endeks-charts
-          retention-days: 6
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          REMOTE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          push_chart_branch() {
+            local SRC_DIR="$1"
+            local BRANCH_NAME="$2"
+            local WORK_DIR="/tmp/work_${BRANCH_NAME}"
+            local REPO_DIR="/tmp/repo_${BRANCH_NAME}"
+
+            if [ ! -d "${SRC_DIR}" ] || [ -z "$(find "${SRC_DIR}" -type f -name '*.png' | head -n 1)" ]; then
+              echo "PNG bulunamadi, ${BRANCH_NAME} push atlandi."
+              return 0
+            fi
+
+            rm -rf "${WORK_DIR}" "${REPO_DIR}"
+            mkdir -p "${WORK_DIR}"
+            cp -a "${SRC_DIR}/." "${WORK_DIR}/"
+
+            if git ls-remote --exit-code --heads origin "${BRANCH_NAME}" >/dev/null 2>&1; then
+              git clone --depth 1 --branch "${BRANCH_NAME}" "${REMOTE_URL}" "${REPO_DIR}"
+              rm -rf "${REPO_DIR}"/*_png
+              cp -a "${WORK_DIR}/." "${REPO_DIR}/"
+              git -C "${REPO_DIR}" add -f .
+              if git -C "${REPO_DIR}" diff --cached --quiet; then
+                echo "${BRANCH_NAME}: degisiklik yok, push atlandi."
+              else
+                git -C "${REPO_DIR}" commit -m "Update ${BRANCH_NAME} PNGs (${GITHUB_RUN_NUMBER})"
+                git -C "${REPO_DIR}" push origin "${BRANCH_NAME}"
+              fi
+            else
+              git -C "${WORK_DIR}" init -b "${BRANCH_NAME}"
+              git -C "${WORK_DIR}" add -f .
+              git -C "${WORK_DIR}" commit -m "Initial ${BRANCH_NAME} PNGs (${GITHUB_RUN_NUMBER})"
+              git -C "${WORK_DIR}" remote add origin "${REMOTE_URL}"
+              git -C "${WORK_DIR}" push -u origin "${BRANCH_NAME}"
+            fi
+          }
+
+          push_chart_branch "hisse-charts" "hisse-charts"
+          push_chart_branch "endeks-charts" "endeks-charts"
 
       - name: Hedef repoyu tetikle (artifacts_ready)
         env:
